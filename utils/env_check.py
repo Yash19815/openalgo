@@ -1009,9 +1009,8 @@ def _migrate_fernet_db(env_path: str, pepper: str, new_salt: str) -> bool | None
                 if col not in existing_cols:
                     continue
                 keys = (pk,) if isinstance(pk, str) else pk
-                key_fields = ", ".join(f"{key} AS pk_{i}" for i, key in enumerate(keys))
                 cur = conn.execute(
-                    f"SELECT {key_fields}, {col} AS ct FROM {table} "
+                    f"SELECT {', '.join(keys)}, {col} AS ct FROM {table} "
                     f"WHERE {col} IS NOT NULL AND {col} != ''"
                 )
                 for row in cur.fetchall():
@@ -1031,7 +1030,7 @@ def _migrate_fernet_db(env_path: str, pepper: str, new_salt: str) -> bool | None
                     conn.execute(
                         f"UPDATE {table} SET {col}=? WHERE "
                         + " AND ".join(f"{key}=?" for key in keys),
-                        (new_ct, *(row[f"pk_{i}"] for i in range(len(keys)))),
+                        (new_ct, *(row[key] for key in keys)),
                     )
                     migrated += 1
             conn.commit()

@@ -1,6 +1,7 @@
 import os
 import secrets
 from pathlib import Path
+from typing import Any
 
 from argon2 import PasswordHasher
 from flask import (
@@ -13,6 +14,7 @@ from flask import (
     session,
     url_for,
 )
+from flask.typing import ResponseReturnValue
 
 from database.auth_db import (
     get_api_key,
@@ -22,6 +24,7 @@ from database.auth_db import (
     upsert_api_key,
     verify_api_key,
 )
+from database.order_mode import OrderMode
 from utils.logging import get_logger
 from utils.session import check_session_validity
 
@@ -42,45 +45,61 @@ def generate_api_key():
     return secrets.token_hex(32)
 
 
-def _json_body():
-    """The request's JSON object, or an empty one for a missing or non-object body."""
-    body = request.get_json(silent=True)
-    return body if isinstance(body, dict) else {}
+class RequestRefused(Exception):
+    """A POST refused before anything is changed, with the sentence the trader reads."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
 
-def _session_owner_target(body):
-    """Return the account a key or mode write may change, or a refusal.
+def _names_another_account(body: dict[str, Any], account: str) -> bool:
+    return "user_id" in body and body["user_id"] != account
 
-    The target is always the signed-in user. A body ``user_id`` is accepted
-    only as a restatement of that user, because the page sends it; any other
-    value is refused, so a request can never rotate another account's key,
-    change its order mode or create a key for an account that does not exist.
+
+def _account_and_body() -> tuple[str, dict[str, Any]]:
+    """The signed-in account and the JSON object a POST to this page carries.
+
+    Security: the account changed is always the session's, never one the
+    request names. Pages from releases that sent ``user_id`` send the signed-in
+    account's own name, so that value is accepted and ignored; any other value
+    is refused.
+
+    Raises:
+        RequestRefused: No account is signed in, the body is not a JSON object,
+            or the body names another account.
     """
-    owner = session.get("user")
-    if not owner:
-        return None, (jsonify({"error": "Sign in again to continue."}), 401)
-    requested = body.get("user_id")
-    if requested is not None and requested != owner:
-        logger.warning("Refused an API key change for an account other than the signed-in user")
-        return None, (
-            jsonify(
-                {"error": "You can only change the API key of the account you are signed in to."}
-            ),
+    account = session.get("user")
+    if not isinstance(account, str) or not account:
+        raise RequestRefused("Your sign-in has ended. Sign in again, then retry.", 401)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise RequestRefused("The request could not be read. Reload the page and try again.", 400)
+    if _names_another_account(body, account):
+        raise RequestRefused(
+            "This request names an account other than the one signed in. "
+            "Reload the page and try again.",
             403,
         )
-    return owner, None
+    return account, body
+
+
+def _refusal(refused: RequestRefused) -> ResponseReturnValue:
+    return jsonify({"error": refused.message}), refused.status
 
 
 @api_key_bp.route("/apikey", methods=["GET", "POST"])
 @check_session_validity
-def manage_api_key():
+def manage_api_key() -> ResponseReturnValue:
     if request.method == "GET":
         login_username = session["user"]
         # Get the decrypted API key if it exists
         api_key = get_api_key_for_tradingview(login_username)
         has_api_key = api_key is not None
-        # Get order mode (default to 'auto' if not set)
-        order_mode = get_order_mode(login_username) or "auto"
+        mode = get_order_mode(login_username) if has_api_key else OrderMode.UNKNOWN
+        # None when there is no key or its mode could not be read, never a guessed mode.
+        order_mode = None if mode is OrderMode.UNKNOWN else mode.value
         logger.info(f"Checking API key status for user: {login_username}, order_mode: {order_mode}")
 
         # Return JSON if Accept header requests it (for React frontend)
@@ -108,9 +127,11 @@ def manage_api_key():
             order_mode=order_mode,
         )
     else:
-        user_id, refusal = _session_owner_target(_json_body())
-        if refusal is not None:
-            return refusal
+        try:
+            user_id, _ = _account_and_body()
+        except RequestRefused as refused:
+            logger.warning(f"API key regeneration refused: {refused.message}")
+            return _refusal(refused)
 
         # Generate new API key
         api_key = generate_api_key()
@@ -130,19 +151,20 @@ def manage_api_key():
 
 @api_key_bp.route("/apikey/mode", methods=["POST"])
 @check_session_validity
-def update_api_key_mode():
-    """Update order mode (auto/semi_auto) for a user"""
+def update_api_key_mode() -> ResponseReturnValue:
+    """Switch the signed-in account between auto and semi_auto order mode."""
     try:
-        body = _json_body()
-        user_id, refusal = _session_owner_target(body)
-        if refusal is not None:
-            return refusal
-        mode = body.get("mode")
+        user_id, body = _account_and_body()
+    except RequestRefused as refused:
+        logger.warning(f"Order mode change refused: {refused.message}")
+        return _refusal(refused)
 
-        if not mode or mode not in ["auto", "semi_auto"]:
-            logger.error(f"Invalid order mode: {mode}")
-            return jsonify({"error": 'Invalid mode. Must be "auto" or "semi_auto"'}), 400
+    mode = body.get("mode")
+    if not isinstance(mode, str) or mode not in ("auto", "semi_auto"):
+        logger.warning(f"Order mode change refused: invalid mode {mode!r}")
+        return jsonify({"error": 'Invalid mode. Must be "auto" or "semi_auto"'}), 400
 
+    try:
         # Update the order mode
         success = update_order_mode(user_id, mode)
 
