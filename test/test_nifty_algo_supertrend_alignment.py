@@ -67,7 +67,7 @@ def test_20_2_exact_band_crossing(bullish):
 
 def test_approved_defaults_and_function_defaults():
     config = StrategyConfig()
-    assert config.strategy_version == "3.3.0"
+    assert config.strategy_version == "3.4.0"
     assert (config.atr_period, config.atr_multiplier) == (20, 2)
     bars = fixture_bars()
     assert supertrend(bars) == supertrend(bars, 20, 2)
@@ -98,7 +98,7 @@ def test_ambiguous_explicit_legacy_defaults_require_approval():
         migrate_configuration(values)
     migrated = migrate_configuration(values, approve_supertrend=True, approve_fees=True)
     assert (migrated.atr_period, migrated.atr_multiplier) == (20, 2)
-    assert migrated.strategy_version == "3.3.0"
+    assert migrated.strategy_version == "3.4.0"
     assert values == original
     assert migrate_configuration(migrated.model_dump()) == migrated
 
@@ -170,7 +170,7 @@ def test_approved_warmup_and_diagnostics(length):
     now = bars[-1].end if bars else all_bars[0].start
     config = StrategyConfig()
     result = Rules().evaluate(bars, [], None, now, config, config.version_id, "SDK241-FUT")
-    assert result["effective_configuration"]["strategy_version"] == "3.3.0"
+    assert result["effective_configuration"]["strategy_version"] == "3.4.0"
     assert result["effective_configuration"]["atr_period"] == 20
     assert result["effective_configuration"]["atr_multiplier"] == 2
     assert not result["eligible"]  # Higher timeframe and PCR remain mandatory.
@@ -236,7 +236,7 @@ def test_migration_defers_while_exposure_is_pinned(tmp_path, exposure):
         result = store.read("owner")
         assert result["state"] == "PAUSED"
         assert result["configuration"]["strategy_version"] == (
-            "3.3.0" if exposure == "NONE" else "3.2.0"
+            "3.4.0" if exposure == "NONE" else "3.2.0"
         )
         revision = result["revision"]
         assert store.read("owner")["revision"] == revision

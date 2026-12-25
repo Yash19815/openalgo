@@ -430,14 +430,19 @@ def test_a_gap_trimmed_series_evaluates_exactly_like_the_same_clean_suffix():
 
 
 def _assessed(drop):
-    from test.test_nifty_algo_pipeline import DeterministicMarket, assess, minute_rows, pipeline
+    from test.test_nifty_algo_pipeline import (
+        DeterministicMarket,
+        assess_confirmed,
+        minute_rows,
+        pipeline,
+    )
 
     now = NOW - timedelta(minutes=30)
     market = DeterministicMarket()
     market.stamp = now
     rows = minute_rows()
     kept = [row for index, row in enumerate(rows) if index not in drop]
-    return assess(pipeline(market), now=now, rows=kept)
+    return assess_confirmed(pipeline(market), now=now, rows=kept)
 
 
 def test_end_to_end_a_missing_minute_eight_days_ago_no_longer_blocks_the_signal():

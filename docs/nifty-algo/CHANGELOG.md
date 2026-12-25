@@ -1,5 +1,46 @@
 # NIFTY ALGO changelog
 
+## 0.8.0 — 2026-12-25 (unreleased)
+
+Strategy 3.4.0. The 3.4.0 PCR levels, the MACD zero line and the candle and volume
+confirmation come from a secondary summary of the video. They are not verified
+from the footage.
+
+### Feature
+
+- Take the put-call ratio at 09:30, 10:30, 11:30, 12:30, 13:30 and 14:30 IST
+  with one request for the whole expiry. Before, one option without a fresh
+  price made PCR unavailable and blocked every entry. A reading is used only
+  when every contract is returned; a failed one is tried again after 20 seconds
+  three times, then once a minute.
+- A PCR from 1.0 to below 1.5 is now neutral: it blocks neither CE nor PE and
+  earns no strength points. Below 1.0 still blocks CE, and 1.5 and above blocks PE.
+- Require the MACD line on the trade's side of zero, and a close beyond the
+  previous candle's high or low. Both existed as options and are now on by default.
+- Add a volume rule: the latest closed 5-minute futures candle needs more volume
+  than the average of the 20 before it. `volume_confirmation` switches it and
+  `volume_lookback` sets its length.
+- Show the PCR, when it was taken, when the next one is due and, when there is
+  none, why and what to do, on the Dashboard and the Signal Monitor.
+
+### Upgrade notes
+
+- A saved 3.3.0 configuration moves to 3.4.0 once no position is open and no order
+  is pending. The zero-line, candle and volume rules are switched on, every other
+  setting is kept, and entries stay paused until you start them.
+- Entries need more agreement than before, so expect fewer signals from the new
+  gates and more from the neutral PCR band. 3.4.0 results are not comparable
+  with 3.3.0 results.
+- There is no PCR before the 09:30 reading completes. Shadow entries wait for it
+  too. The primary entry window still starts at 10:30.
+- `pcr_max_age` and `pcr_max_skew_seconds` affect only 3.3.0 and earlier.
+- Recordings made before 3.4.0 hold no scheduled reading, so replaying one with
+  3.4.0 rules shows PCR as unavailable.
+- Exits, risk limits, sizing, charges and the entry window are unchanged. There is
+  still no live order path, and no database migration to run.
+- Not verified: a full expiry against a real Angel session, its duration and rate
+  limits, and how often Angel leaves out OI, which is then reported as zero.
+
 ## 0.7.0 — 2026-11-25 (unreleased)
 
 ### Fix

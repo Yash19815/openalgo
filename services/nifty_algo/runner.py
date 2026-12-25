@@ -16,11 +16,13 @@ from utils.logging import get_logger
 
 from .assessment import assess_current
 from .calendar import IST
-from .config import StrategyConfig, active_configuration
+from .config import LEGACY_STRATEGY_VERSIONS, StrategyConfig, active_configuration
 from .contract_resolver import Resolver, SelectionUnavailable
 from .models import Instrument
 from .native_data import NativeDataAdapter
 from .paper_executor import NiftyPaperExecutor, OrderRefused, _charges
+from .pcr_schedule import PcrSchedule, ScheduledPCR
+from .pcr_schedule import read as read_pcr
 from .protection import early_booking_exit, momentum_weakening
 from .research import opportunity_from_decision, recording_scope
 from .safe_logging import log_failure
@@ -67,6 +69,7 @@ class NiftyRunner:
             # Admission and fill revalidate against the master this runner
             # selected from, not a second copy that could disagree with it.
             self.executor.master = self.native.instruments
+        self.pcr = PcrSchedule(store, user_id, self.native, clock=self.clock)
         self.assessment = assessment
         self.shadow = ShadowBook(
             store,
@@ -207,6 +210,7 @@ class NiftyRunner:
                     now,
                     native=self.native,
                     session_reader=self._history_session,
+                    pcr_reader=self._pcr_reader(config),
                     observation_only=False,
                     evidence_sink=self._record_analysis_frame,
                 )
@@ -378,6 +382,22 @@ class NiftyRunner:
                 self._shadow_entry(shadow_decision, config, now)
             self._lease(self.clock() if now is None else now)
         return None
+
+    def _pcr_reader(self, config):
+        """Stored scheduled readings, or None for a held legacy version's own PCR."""
+        if config.strategy_version in LEGACY_STRATEGY_VERSIONS:
+            return None
+        return lambda config, now: read_pcr(self.store, self.user_id, config, now)
+
+    def refresh_pcr(self):
+        """Scheduled REST reading on its own job; a slow broker delays nothing else."""
+        if not self._lease(self.clock()):
+            return None
+        try:
+            config = active_configuration(self.store.read(self.user_id)["configuration"])
+        except ValueError:
+            return None
+        return self.pcr.refresh(config)
 
     def _entry_candidates(self, decision, config, now, *, mode="PAPER"):
         if mode not in {"PAPER", "SHADOW"}:
@@ -893,7 +913,12 @@ class NiftyRunner:
                 "analysis_instrument": analysis,
                 "minute_bars": [b.model_dump(mode="json") for b in bars],
                 "pcr": pcr.model_dump(mode="json") if pcr else None,
-                "pcr_available_at": now.isoformat() if pcr else None,
+                # A scheduled reading was available from its completion onwards.
+                "pcr_available_at": (
+                    pcr.source_time if isinstance(pcr, ScheduledPCR) else now
+                ).isoformat()
+                if pcr
+                else None,
                 "spot": spot.model_dump(mode="json") if spot else None,
                 "spot_instrument": spot_instrument,
                 "instruments": [i.model_dump(mode="json") for i in instruments],
@@ -963,7 +988,14 @@ class NiftyRunner:
 
     def _native_assessment(self, config, now):
         key = self._native_feed(config, now)
-        return assess_current(key, config, now, native=self.native, observation_only=False)
+        return assess_current(
+            key,
+            config,
+            now,
+            native=self.native,
+            pcr_reader=self._pcr_reader(config),
+            observation_only=False,
+        )
 
     def close(self):
         self.closed = True
@@ -1056,6 +1088,19 @@ def _attach_runner(app, scheduler, user_id):
             misfire_grace_time=1,
             replace_existing=True,
         )
+        added.append(prefix + ":capture")
+        # The chain fetch waits on the broker, so it never shares a job with
+        # protection or entries. It returns at once unless a reading is due.
+        scheduler.add_job(
+            scoped(runner.refresh_pcr),
+            "interval",
+            seconds=5,
+            id=prefix + ":pcr",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=1,
+            replace_existing=True,
+        )
     except Exception:
         runner.ready = False
         runner.closed = True
@@ -1095,7 +1140,7 @@ def restore_runners(app, scheduler):
         def shutdown():
             for user_id, runner in list(app.extensions.get("nifty_algo_runners", {}).items()):
                 prefix = "nifty-paper:" + sha256(user_id.encode()).hexdigest()[:24]
-                for suffix in (":capture", ":reports", ":entries", ":protect"):
+                for suffix in (":pcr", ":capture", ":reports", ":entries", ":protect"):
                     if scheduler.get_job(prefix + suffix):
                         scheduler.remove_job(prefix + suffix)
                 runner.close()

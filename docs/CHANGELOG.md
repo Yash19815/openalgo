@@ -8,6 +8,22 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: strategy 3.4.0
+
+- **New entry rules, still paper only.** The put-call ratio is now read once an
+  hour for the whole expiry instead of from live ticks, where one quiet strike
+  blocked every entry. A ratio from 1.0 to below 1.5 no longer blocks either
+  side. Entries now also need the MACD line on the right side of zero, a close
+  beyond the previous candle, and above-average 5-minute futures volume.
+- **The rules are not verified from the video.** They come from a secondary
+  summary of it, not from the footage. Treat them as research.
+- **On upgrade**, a saved 3.3.0 configuration moves to 3.4.0 once no position is
+  open and no order is pending, with entries paused until you start them again.
+  Exits, risk limits and charges are unchanged, and older records keep their own
+  rules. There is no database migration. Reading a full expiry has not been tried
+  against a real Angel session. Details:
+  [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### Security
 
 - **API key and order-mode changes apply only to the signed-in account.**

@@ -139,7 +139,7 @@ def test_real_crossover_age_boundary(age, gate, direction):
 
 def test_default_window_is_the_latest_three_completed_candles():
     config = StrategyConfig()
-    assert config.strategy_version == CURRENT_STRATEGY_VERSION == "3.3.0"
+    assert config.strategy_version == CURRENT_STRATEGY_VERSION == "3.4.0"
     assert config.crossover_freshness == MAX_MACD_CROSSOVER_AGE == 2
     assert StrategyConfig(crossover_freshness=0).crossover_freshness == 0
     assert StrategyConfig(crossover_freshness=1).crossover_freshness == 1
@@ -276,7 +276,7 @@ def test_zero_line_option_unchanged(zero_required):
 
 
 def legacy_record(freshness=3, **changes):
-    values = StrategyConfig().model_dump(mode="json")
+    values = StrategyConfig(strategy_version="3.3.0").model_dump(mode="json")
     values.update(
         {
             "strategy_version": "3.1.0",

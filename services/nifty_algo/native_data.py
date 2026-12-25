@@ -302,37 +302,48 @@ class NativeDataAdapter:
         except (ValueError, TypeError, ArithmeticError):
             return None
 
-    def get_pcr(self, config, now=None):
-        """Full listed strike universe for one expiry, never the tracker window."""
-        from .indicators import pcr
-
-        now = now or self.clock()
+    def pcr_contracts(self, config, now):
+        """Every listed strike of one expiry in today's verified instrument master."""
         rows = self._instruments(now)
         if not any(row.get("master_freshness") == "VERIFIED" for row in rows):
-            return {"pcr": None, "reason": "MASTER_FRESHNESS_UNVERIFIED", "scope": None}
+            return {"contracts": [], "expiry": None, "reason": "MASTER_FRESHNESS_UNVERIFIED"}
         if any(row.get("master_complete") is False for row in rows):
-            return {"pcr": None, "reason": "MASTER_UNIVERSE_INVALID", "scope": None}
-        from .models import Instrument
-
-        validated = [
-            Instrument.model_validate(
-                {
-                    key: value
-                    for key, value in row.items()
-                    if key not in ("master_freshness", "master_broker", "master_complete")
-                }
-            )
-            for row in rows
-            if row["kind"] != "SPOT" and row.get("master_freshness") == "VERIFIED"
-        ]
+            return {"contracts": [], "expiry": None, "reason": "MASTER_UNIVERSE_INVALID"}
         contracts = [
             i
-            for i in validated
+            for i in (
+                Instrument.model_validate(
+                    {
+                        key: value
+                        for key, value in row.items()
+                        if key not in ("master_freshness", "master_broker", "master_complete")
+                    }
+                )
+                for row in rows
+                if row["kind"] != "SPOT" and row.get("master_freshness") == "VERIFIED"
+            )
             if i.kind in ("CE", "PE")
             and (not config.avoid_expiry_day or i.expiry > now.astimezone(IST).date())
         ]
         expiry = config.pcr_expiry or min((i.expiry for i in contracts), default=None)
-        contracts = [i for i in contracts if i.expiry == expiry]
+        return {
+            "contracts": [i for i in contracts if i.expiry == expiry],
+            "expiry": expiry,
+            "broker": next(
+                (row["master_broker"] for row in rows if row.get("master_broker")), None
+            ),
+            "reason": None,
+        }
+
+    def get_pcr(self, config, now=None):
+        """Websocket PCR of strategies up to 3.3.0: full strike universe, one expiry."""
+        from .indicators import pcr
+
+        now = now or self.clock()
+        universe = self.pcr_contracts(config, now)
+        if universe["reason"]:
+            return {"pcr": None, "reason": universe["reason"], "scope": None}
+        contracts, expiry = universe["contracts"], universe["expiry"]
         scope = f"NIFTY:NFO:{expiry}:ALL_LISTED_STRIKES"
         evidence = []
         quotes = {

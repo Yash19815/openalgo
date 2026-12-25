@@ -147,7 +147,7 @@ def test_partial_restore_keeps_positions_and_other_users_then_recovers_once(stor
     app.extensions["nifty_algo_store"] = store
     scheduler = Scheduler(fail_user=USER)
     assert restore_runners(app, scheduler) == {"restored": 1, "failed": 1}
-    assert len(scheduler.jobs) == 4
+    assert len(scheduler.jobs) == 5
     assert store.positions(USER) == positions and not store.trades(USER)
     with app.app_context():
         assert _runner_status(USER)["entries_ready"] is False
@@ -162,7 +162,7 @@ def test_partial_restore_keeps_positions_and_other_users_then_recovers_once(stor
     assert store.positions(USER) and not store.trades(USER)
     assert restore_runners(app, scheduler) == {"restored": 2, "failed": 0}
     assert app.extensions["nifty_algo_runners"][USER] is restored
-    assert len(scheduler.jobs) == 8 and len(store.orders(USER, now=NOW)) == 1
+    assert len(scheduler.jobs) == 10 and len(store.orders(USER, now=NOW)) == 1
 
 
 @pytest.mark.parametrize("failed_subsystem", ["python", "nifty"])

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from .config import StrategyConfig
 from .market_data import aggregate
 from .models import PCR, Instrument, Quote
-from .signal_engine import Rules
+from .signal_engine import Rules, valid_pcr
 
 IST = ZoneInfo("Asia/Kolkata")
 OBSERVATION_WINDOW = timedelta(minutes=45)
@@ -315,14 +315,7 @@ def signal_study(bars, config, start, end, *, session_opens, pcr_observations=()
                 if available <= bar.end and pcr.source_time <= bar.end
             ]
             current_pcr = max(known_pcr, key=lambda pcr: pcr.source_time, default=None)
-            valid_pcr = (
-                current_pcr is not None
-                and current_pcr.verified
-                and current_pcr.coverage == 1
-                and current_pcr.kind == config.pcr_kind
-                and 0 <= (bar.end - current_pcr.source_time).total_seconds() <= config.pcr_max_age
-            )
-            pcr_covered += int(valid_pcr)
+            pcr_covered += int(valid_pcr(current_pcr, bar.end, config))
             decisions.append(
                 Rules().evaluate(
                     [known for known in entries if known.end <= bar.end],

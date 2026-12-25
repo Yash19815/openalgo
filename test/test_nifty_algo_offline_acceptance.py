@@ -1944,7 +1944,12 @@ def test_replay_applies_the_same_rule_to_a_recorded_master():
 
 
 def test_minute_history_gaps_and_missing_opening_data_block_the_decision():
-    from test.test_nifty_algo_pipeline import DeterministicMarket, assess, minute_rows, pipeline
+    from test.test_nifty_algo_pipeline import (
+        DeterministicMarket,
+        assess_confirmed,
+        minute_rows,
+        pipeline,
+    )
 
     now = ist(THU, 10, 30) - timedelta(minutes=30)
     today_open = 8 * 375  # first minute of the evaluated session in the fixture
@@ -1953,7 +1958,9 @@ def test_minute_history_gaps_and_missing_opening_data_block_the_decision():
         market = DeterministicMarket()
         market.stamp = now
         rows = [r for i, r in enumerate(minute_rows()) if i not in drop]
-        return assess(pipeline(market), now=now, rows=rows[:truncate] if truncate else rows)
+        return assess_confirmed(
+            pipeline(market), now=now, rows=rows[:truncate] if truncate else rows
+        )
 
     baseline = run()
     assert baseline["eligible"] and all(c["state"] == "PASS" for c in baseline["checks"])

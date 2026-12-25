@@ -13,8 +13,8 @@ D = Decimal
 def configured_total(side, price, quantity, config):
     """Pinned simulated estimates, never actual contract-note charges.
 
-    Legacy configurations preserve their historical formula. Strategy 3.3.0
-    includes IPFT and SEBI in the GST base, with the configured published-rate
+    Legacy configurations preserve their historical formula. Strategy 3.3.0 and
+    later include IPFT and SEBI in the GST base, with the configured published-rate
     floors checked before a new entry. Total estimates round upward to 0.0001;
     statutory client/day STT rounding remains distinct from per-fill estimates.
     """
