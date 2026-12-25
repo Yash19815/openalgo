@@ -4,11 +4,14 @@ const current = {
   strategy_version: '3.4.0', confidence_method: 'five-indicator-v2-pinned',
   atr_period: 20, atr_multiplier: 2, crossover_freshness: 2, selection: 'ATM',
   monthly_loss_limit: '2000', monthly_profit_target: null,
+  macd_zero_required: true, previous_candle_break: true, volume_confirmation: true,
 }
 
 async function offlineWorkspace(page: Page, legacy: boolean) {
   let configuration = legacy ? { ...current, strategy_version: '3.2.0',
-    confidence_method: 'five-indicator-v1', atr_period: 10, atr_multiplier: 3 } : { ...current }
+    confidence_method: 'five-indicator-v1', atr_period: 10, atr_multiplier: 3,
+    // A stored 3.2.0 record: both rules off, and no volume setting at all.
+    macd_zero_required: false, previous_candle_break: false, volume_confirmation: undefined } : { ...current }
   const writes: { path: string; body: unknown }[] = []
   const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   await page.route('**/*', route => {
