@@ -107,14 +107,8 @@ def test_an_invalid_mode_is_still_refused_for_the_owner(writes):
 def test_a_non_object_body_never_targets_another_account(writes, path):
     response = _client(_app()).post(path, json=[OTHER])
 
-    # A list body carries no target, so the key route reaches only the owner
-    # and the mode route refuses it for having no mode.
-    if path == "/apikey":
-        assert response.status_code == 200
-        assert [call[1] for call in writes] == [OWNER]
-    else:
-        assert response.status_code == 400
-        assert writes == []
+    assert response.status_code == 400
+    assert writes == []
 
 
 @pytest.mark.parametrize(

@@ -42,7 +42,7 @@ import {
 import { CalendarBanner, CalendarPanel } from './CalendarPanel'
 import { KeySettings } from './KeySettings'
 import { PcrPanel } from './PcrPanel'
-import { Panel } from './parts'
+import { keyed, Panel } from './parts'
 import { ReportsPanel } from './ReportsPanel'
 import { RiskLocksPanel } from './RiskLocksPanel'
 import { SafetyCenterPanel } from './SafetyCenterPanel'
@@ -117,8 +117,10 @@ function Records({ data }: { data: unknown }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, index) => (
-            <tr key={String(row.id ?? row.decision_id ?? row.orderid ?? index)}>
+          {keyed(rows, (row) =>
+            String(row.id ?? row.decision_id ?? row.orderid ?? JSON.stringify(row))
+          ).map(({ key: rowKey, row }) => (
+            <tr key={rowKey}>
               {columns.map((key) => (
                 <td key={key}>{valueText(row[key])}</td>
               ))}

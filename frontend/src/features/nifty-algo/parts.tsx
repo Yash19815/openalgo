@@ -67,6 +67,20 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   )
 }
 
+/**
+ * Pairs each row with a key made from its own data. Rows that repeat exactly are
+ * counted, so each still gets its own key and still shows.
+ */
+export function keyed<T>(rows: readonly T[], identity: (row: T) => string) {
+  const seen = new Map<string, number>()
+  return rows.map((row) => {
+    const id = identity(row)
+    const repeat = seen.get(id) ?? 0
+    seen.set(id, repeat + 1)
+    return { key: `${id}#${repeat}`, row }
+  })
+}
+
 export function text(value: string | number | null | undefined, fallback = 'Unavailable') {
   return value === null || value === undefined || value === '' ? fallback : String(value)
 }

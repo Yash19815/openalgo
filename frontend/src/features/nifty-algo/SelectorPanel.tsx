@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { niftyKeys, readNifty, type SelectorRecord } from './api'
-import { CodeList, Facts, Panel, text } from './parts'
+import { CodeList, Facts, keyed, Panel, text } from './parts'
 
 export function SelectorPanel() {
   const [mode, setMode] = useState<'PAPER' | 'SHADOW'>('PAPER')
@@ -113,8 +113,8 @@ export function SelectorPanel() {
             <p className="nifty-empty">No contract passed selector gates.</p>
           )}
           <ul className="nifty-codes" aria-label="Contract candidate evidence">
-            {report.candidates.map((candidate, index) => (
-              <li key={`${candidate.instrument.token}:${index}`}>
+            {keyed(report.candidates, (c) => c.instrument.token).map(({ key, row: candidate }) => (
+              <li key={key}>
                 <h3 className="nifty-subhead">
                   {candidate.rank === null ? 'Rejected' : `Rank ${candidate.rank}`}:{' '}
                   {candidate.instrument.symbol}

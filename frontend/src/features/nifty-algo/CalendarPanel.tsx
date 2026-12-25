@@ -19,7 +19,7 @@ import {
   uploadCalendar,
 } from './api'
 import { describeError } from './errors'
-import { Code, CodeList, Panel, text } from './parts'
+import { Code, CodeList, keyed, Panel, text } from './parts'
 import { useRiskOverview } from './RiskLocksPanel'
 
 const calendarKey = [...niftyKeys.all, 'calendar/versions'] as const
@@ -116,7 +116,6 @@ function CalendarEntryEditor({
 }) {
   const queryClient = useQueryClient()
   const [rows, setRows] = useState(() => toRows(version.entries))
-  const [nextKey, setNextKey] = useState(version.entries.length)
   const save = useMutation({
     mutationFn: updateCalendarEntries,
     onSuccess: (saved) => {
@@ -217,7 +216,7 @@ function CalendarEntryEditor({
             setRows((current) => [
               ...current,
               {
-                key: nextKey,
+                key: Math.max(-1, ...current.map((row) => row.key)) + 1,
                 date: '',
                 name: '',
                 weekday: null,
@@ -229,7 +228,6 @@ function CalendarEntryEditor({
                 isNew: true,
               },
             ])
-            setNextKey((key) => key + 1)
           }}
         >
           <Plus size={14} />
@@ -255,7 +253,7 @@ function CalendarEntryEditor({
   )
 }
 
-function VersionDetail({ version }: { version: CalendarVersion }) {
+function VersionDetail({ version, onEdit }: { version: CalendarVersion; onEdit: () => void }) {
   const queryClient = useQueryClient()
   const [confirmed, setConfirmed] = useState(false)
   const [editing, setEditing] = useState(false)
@@ -289,6 +287,7 @@ function VersionDetail({ version }: { version: CalendarVersion }) {
               setSavedNotice('')
               setConfirmed(false)
               setEditing(true)
+              onEdit()
             }}
           >
             <Pencil size={14} />
@@ -321,8 +320,10 @@ function VersionDetail({ version }: { version: CalendarVersion }) {
               </tr>
             </thead>
             <tbody>
-              {version.entries.map((entry, index) => (
-                <tr key={`${entry.date ?? 'undated'}-${index}`} data-ambiguous={entry.ambiguous}>
+              {keyed(version.entries, (entry) =>
+                JSON.stringify([entry.date, entry.name, entry.raw])
+              ).map(({ key, row: entry }) => (
+                <tr key={key} data-ambiguous={entry.ambiguous}>
                   <td>{text(entry.date, 'Unreadable')}</td>
                   <td>{text(entry.weekday, '')}</td>
                   <td>{entry.name}</td>
@@ -483,12 +484,13 @@ export function CalendarPanel() {
       <Panel title="Calendar versions">
         {versions.isPending ? (
           <output>Loading calendar versions…</output>
-        ) : versions.error ? (
+        ) : versions.error && !rows.length ? (
           <p role="alert">{versions.error.message}</p>
         ) : !rows.length ? (
           <p className="nifty-empty">No calendar uploaded yet.</p>
         ) : (
           <>
+            {versions.error && <p role="alert">{versions.error.message}</p>}
             <div className="nifty-table-scroll">
               <table>
                 <thead>
@@ -523,7 +525,14 @@ export function CalendarPanel() {
                 </tbody>
               </table>
             </div>
-            {current && <VersionDetail key={current.id} version={current} />}
+            {current && (
+              <VersionDetail
+                key={current.id}
+                version={current}
+                // Pin the edited draft, so a newer one arriving in a refresh cannot replace it.
+                onEdit={() => setSelected(current.id)}
+              />
+            )}
           </>
         )}
       </Panel>

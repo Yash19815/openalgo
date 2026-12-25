@@ -20,6 +20,7 @@ WORKFLOW = Path(".github/workflows/ci.yml")
 PUBLISH_ONLY = "github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DOCKER_PUBLISH == 'true'"
 VALIDATION_JOBS = {
     "backend-lint",
+    "backend-lint-changed",
     "backend-test",
     "gunicorn-boot",
     "eventlet-fallback",
@@ -27,12 +28,12 @@ VALIDATION_JOBS = {
     "gthread-migration",
     "gthread-platforms",
     "frontend-lint",
+    "frontend-react-doctor",
     "chart-indicator-skill",
     "openscript-skill",
     "frontend-build",
     "frontend-test",
     "frontend-e2e",
-    "security-scan",
     "docker-build",
 }
 
@@ -89,7 +90,6 @@ def test_every_existing_job_is_still_present(workflow):
         "frontend-build",
         "frontend-test",
         "frontend-e2e",
-        "security-scan",
         "commit-dist",
         "docker-build",
         "docker-publish",

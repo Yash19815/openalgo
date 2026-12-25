@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Workspace from './Workspace'
@@ -255,8 +255,10 @@ function respond(overrides: Record<string, unknown> = {}) {
   api.read.mockImplementation(async (resource: string) => fixtures[resource] ?? {})
 }
 
-function renderPage(view: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderPage(
+  view: string,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[`/nifty-algo?view=${view}`]}>
@@ -503,6 +505,53 @@ describe('NIFTY paper-system panels', () => {
       await waitFor(() =>
         expect(screen.getByRole('button', { name: 'Approve calendar' })).toBeEnabled()
       )
+    })
+
+    describe('a refresh while editing', () => {
+      async function editThenRefresh(refresh: () => void) {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        renderPage('calendar', client)
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit entries' }))
+        fireEvent.change(screen.getByLabelText('Name for row 1'), {
+          target: { value: 'Unsaved name' },
+        })
+        refresh()
+        await act(() => client.refetchQueries({ queryKey: ['nifty-algo', 'calendar/versions'] }))
+      }
+
+      it('keeps unsaved edits when the same draft is read again', async () => {
+        await editThenRefresh(() => respond({ 'calendar/versions': [cleanDraft] }))
+        expect(screen.getByLabelText('Name for row 1')).toHaveValue('Unsaved name')
+      })
+
+      it('keeps unsaved edits when a newer draft arrives', async () => {
+        const newer = { ...cleanDraft, id: 8, source_filename: 'newer.pdf' }
+        await editThenRefresh(() => respond({ 'calendar/versions': [newer, ambiguousDraft] }))
+        expect(await screen.findByText('newer.pdf')).toBeInTheDocument()
+        expect(screen.getByLabelText('Name for row 1')).toHaveValue('Unsaved name')
+      })
+
+      it('keeps unsaved edits and says so when the refresh fails', async () => {
+        await editThenRefresh(() => api.read.mockRejectedValue(new Error('Calendar read failed')))
+        expect(await screen.findByText('Calendar read failed')).toBeInTheDocument()
+        expect(screen.getByLabelText('Name for row 1')).toHaveValue('Unsaved name')
+      })
+    })
+
+    it('gives an added row its own key after another row is removed', async () => {
+      await startEditing()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove row 1' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+      fireEvent.change(screen.getByLabelText('Name for row 2'), { target: { value: 'Added' } })
+      expect(screen.getByLabelText('Name for row 1')).toHaveValue('Holi')
+      expect(screen.getByLabelText('Name for row 2')).toHaveValue('Added')
+    })
+
+    it('shows both of two identical holiday rows', async () => {
+      const entries = [draft.entries[0], draft.entries[0]]
+      respond({ 'calendar/versions': [{ ...draft, entries }] })
+      renderPage('calendar')
+      expect(await screen.findAllByText('Republic Day')).toHaveLength(2)
     })
 
     it('offers no editing for a non-draft version', async () => {

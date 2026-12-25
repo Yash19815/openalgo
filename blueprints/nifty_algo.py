@@ -33,6 +33,12 @@ from blueprints.nifty_discord import register_discord_routes
 register_discord_routes(nifty_algo_bp)
 
 
+@nifty_algo_bp.errorhandler(OverflowError)
+def number_out_of_range(_error):
+    """A number too large for SQLite is the caller's mistake, not a server fault."""
+    return jsonify(status="error", code="NUMBER_OUT_OF_RANGE", message="Number out of range"), 400
+
+
 def _socket_room():
     from utils.session import is_session_valid
 

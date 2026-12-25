@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { niftyKeys, queueExecutionResearch, readNifty } from './api'
+import { keyed } from './parts'
 
 interface ExecutionResult {
   status: string
@@ -105,8 +106,8 @@ export function ExecutionComparison({ id }: { id: string }) {
                       {s.missing.length > 0 && <p>{s.missing.join(', ')}</p>}
                       <details>
                         <summary>Rejection evidence</summary>
-                        {s.rejections.map((r, i) => (
-                          <p key={`${r.at}-${r.code}-${i}`}>
+                        {keyed(s.rejections, (r) => `${r.at}-${r.code}`).map(({ key, row: r }) => (
+                          <p key={key}>
                             {r.at}: {r.code}
                           </p>
                         ))}
