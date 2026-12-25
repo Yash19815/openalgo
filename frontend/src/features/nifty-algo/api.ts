@@ -17,6 +17,14 @@ export interface NiftyStatus {
   [key: string]: unknown
 }
 
+/** The scheduled PCR reading. `taken_at` is when its fetch finished, not an exchange time. */
+export interface PcrStatus {
+  value: number | null
+  taken_at: string | null
+  next_reading_at: string | null
+  reason: string | null
+}
+
 export const niftyKeys = { all: ['nifty-algo'] as const }
 
 export const discordChannels = [

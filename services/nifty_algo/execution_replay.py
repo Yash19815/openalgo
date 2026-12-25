@@ -21,6 +21,7 @@ from .contract_resolver import Resolver, current_moneyness
 from .market_data import aggregate, session_series
 from .models import PCR, Candle, Instrument, Model, Quote
 from .paper_executor import _charges
+from .pcr_schedule import ScheduledPCR
 from .protection import (
     early_booking_exit,
     initial_protection,
@@ -51,6 +52,8 @@ RESEARCH_FIELDS = {
     "pcr_bull",
     "pcr_bear",
     "previous_candle_break",
+    "volume_confirmation",
+    "volume_lookback",
 }
 
 
@@ -120,7 +123,7 @@ def event_identity(events):
 class MarketFrame(Model):
     analysis_instrument: Instrument
     minute_bars: list[Candle] = Field(max_length=10000)
-    pcr: PCR | None
+    pcr: ScheduledPCR | PCR | None
     pcr_available_at: datetime | None
     spot: Quote | None
     spot_instrument: dict | None
@@ -299,7 +302,7 @@ def decision_at(frame, now, config):
 
 
 def _legacy_decision_at(frame, now, config):
-    """Historical v1 completeness semantics; never used by a new 3.3.0 entry."""
+    """Historical v1 completeness semantics; never used by a new entry."""
     entries, higher = [], []
     for day in sorted({b.start.astimezone(IST).date() for b in frame.minute_bars}):
         window = session_window(frame, day)

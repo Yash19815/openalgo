@@ -1,7 +1,7 @@
 import { expect, type Page, test } from '@playwright/test'
 
 const current = {
-  strategy_version: '3.3.0', confidence_method: 'five-indicator-v2-pinned',
+  strategy_version: '3.4.0', confidence_method: 'five-indicator-v2-pinned',
   atr_period: 20, atr_multiplier: 2, crossover_freshness: 2, selection: 'ATM',
   monthly_loss_limit: '2000', monthly_profit_target: null,
 }

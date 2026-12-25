@@ -5,15 +5,28 @@ from decimal import Decimal
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .models import Model
 
-CURRENT_STRATEGY_VERSION = "3.3.0"
+CURRENT_STRATEGY_VERSION = "3.4.0"
 # Strategy versions whose stored records (held protection, pending orders,
 # research manifests, replay baselines) still load and replay with their own
 # rules. None of them may evaluate a new entry: see active_configuration.
-LEGACY_STRATEGY_VERSIONS = ("3.1.0", "3.2.0")
+LEGACY_STRATEGY_VERSIONS = ("3.1.0", "3.2.0", "3.3.0")
+# The subset that predates the pinned scoring, 20/2 SuperTrend and published
+# charge rates of 3.3.0. Their omitted fields mean the older values.
+V1_STRATEGY_VERSIONS = ("3.1.0", "3.2.0")
+# Added by 3.4.0. A legacy record never carries them, so its stored document and
+# version_id stay exactly what they were before the fields existed.
+VOLUME_FIELDS = {"volume_confirmation": False, "volume_lookback": 20}
 # Approved 2026-11-24: a qualifying MACD crossover lies in one of the latest
 # three completed 5-minute candles. The crossover candle is age 0, so ages 0,
 # 1 and 2 qualify and age 3 or older does not. Version 3.1.0 admitted age 3.
@@ -22,7 +35,7 @@ MAX_MACD_CROSSOVER_AGE = 2
 
 class StrategyConfig(Model):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
-    strategy_version: Literal["3.1.0", "3.2.0", "3.3.0"] = CURRENT_STRATEGY_VERSION
+    strategy_version: Literal["3.1.0", "3.2.0", "3.3.0", "3.4.0"] = CURRENT_STRATEGY_VERSION
     confidence_method: Literal["five-indicator-v1", "five-indicator-v2-pinned"] = (
         "five-indicator-v2-pinned"
     )
@@ -38,7 +51,7 @@ class StrategyConfig(Model):
     # stored 3.1.0 records still load and replay unchanged; from 3.2.0 the
     # validator below caps it at MAX_MACD_CROSSOVER_AGE.
     crossover_freshness: int = Field(default=MAX_MACD_CROSSOVER_AGE, ge=0, le=20)
-    macd_zero_required: bool = False
+    macd_zero_required: bool = True
     adx_period: int = Field(default=14, ge=2, le=100)
     adx_min: float = Field(default=25, ge=0, le=100)
     di_confirmation: bool = False
@@ -52,7 +65,11 @@ class StrategyConfig(Model):
     pcr_max_skew_seconds: int = Field(default=5, ge=0, le=90)
     entry_timeframe: Literal[5] = 5
     confirmation_timeframe: Literal[15] = 15
-    previous_candle_break: bool = False
+    previous_candle_break: bool = True
+    # The latest closed entry candle needs more volume than the average of this
+    # many closed candles before it.
+    volume_confirmation: bool = True
+    volume_lookback: int = Field(default=20, ge=1, le=200)
     selection: Literal["ATM", "ITM", "DELTA"] = "ATM"
     candidate_strike_window: int = Field(default=2, ge=0, le=5)
     delta_target: float = Field(default=0.5, gt=0, lt=1)
@@ -125,6 +142,10 @@ class StrategyConfig(Model):
         # merely because they are deserialized by a newer application.
         if isinstance(values, dict) and values.get("strategy_version") in LEGACY_STRATEGY_VERSIONS:
             values = dict(values)
+            values.setdefault("macd_zero_required", False)
+            values.setdefault("previous_candle_break", False)
+            values.setdefault("volume_confirmation", VOLUME_FIELDS["volume_confirmation"])
+        if isinstance(values, dict) and values.get("strategy_version") in V1_STRATEGY_VERSIONS:
             values.setdefault("atr_period", 10)
             values.setdefault("atr_multiplier", 3)
             values.setdefault("confidence_method", "five-indicator-v1")
@@ -137,7 +158,7 @@ class StrategyConfig(Model):
     def pinned_confidence_method(cls, value, info):
         expected = (
             "five-indicator-v1"
-            if info.data.get("strategy_version") in LEGACY_STRATEGY_VERSIONS
+            if info.data.get("strategy_version") in V1_STRATEGY_VERSIONS
             else "five-indicator-v2-pinned"
         )
         if value != expected:
@@ -153,6 +174,10 @@ class StrategyConfig(Model):
 
     @model_validator(mode="after")
     def ordered(self):
+        if self.strategy_version in LEGACY_STRATEGY_VERSIONS and any(
+            getattr(self, name) != value for name, value in VOLUME_FIELDS.items()
+        ):
+            raise ValueError("Volume confirmation requires the current strategy version")
         if (
             any(weight < 0 or weight > 100 for weight in self.selector_weights)
             or sum(self.selector_weights) != 100
@@ -190,6 +215,14 @@ class StrategyConfig(Model):
         if self.trailing_distance_points != Decimal("1.5"):
             raise ValueError("Trailing distance is fixed at 1.5 option-premium points")
         return self
+
+    @model_serializer(mode="wrap")
+    def stored_document(self, handler):
+        values = handler(self)
+        if self.strategy_version in LEGACY_STRATEGY_VERSIONS:
+            for name in VOLUME_FIELDS:
+                values.pop(name, None)
+        return values
 
     @property
     def version_id(self):
@@ -273,9 +306,23 @@ def migrate_configuration(
     if target_version not in ("3.2.0", CURRENT_STRATEGY_VERSION):
         raise ValueError("Unsupported migration target")
     version = values.get("strategy_version", "1.0.0")
-    if version not in ("1.0.0", "2.0.0", "3.0.0", "3.1.0", "3.2.0"):
+    if version not in ("1.0.0", "2.0.0", "3.0.0", *LEGACY_STRATEGY_VERSIONS):
         return active_configuration(values)
+    if version == "3.3.0" and target_version != CURRENT_STRATEGY_VERSION:
+        raise ValueError("Unsupported migration target")
     changed = dict(values)
+    if target_version == CURRENT_STRATEGY_VERSION:
+        # Owner request, 2026-12-25: 3.4.0 switches these confirmations on for
+        # every migrated record. A trader can switch one off again afterwards.
+        changed.update(
+            macd_zero_required=True,
+            previous_candle_break=True,
+            volume_confirmation=True,
+        )
+    if version == "3.3.0":
+        # Every other 3.3.0 setting, 10/3 SuperTrend included, is the trader's own.
+        changed["strategy_version"] = CURRENT_STRATEGY_VERSION
+        return active_configuration(changed)
     if version == "1.0.0":
         changed.pop("target", None)
         changed.pop("trailing", None)

@@ -99,21 +99,29 @@ export function KeySettings({
         <p className="nifty-muted">
           Approved defaults: length 20, factor 2 on completed 5-minute and 15-minute candles.
         </p>
-        {value.strategy_version !== '3.3.0' && (
+        {value.strategy_version !== '3.4.0' && (
           <Button
             type="button"
             onClick={() =>
               onChange({
                 ...value,
-                strategy_version: '3.3.0',
-                confidence_method: 'five-indicator-v2-pinned',
-                atr_period: 20,
-                atr_multiplier: 2,
-                crossover_freshness: Math.min(Number(value.crossover_freshness ?? 2), 2),
+                // 3.3.0 already uses these inputs, so its own values are kept.
+                ...(value.strategy_version !== '3.3.0' && {
+                  confidence_method: 'five-indicator-v2-pinned',
+                  atr_period: 20,
+                  atr_multiplier: 2,
+                  crossover_freshness: Math.min(Number(value.crossover_freshness ?? 2), 2),
+                }),
+                strategy_version: '3.4.0',
+                macd_zero_required: true,
+                previous_candle_break: true,
+                volume_confirmation: true,
               })
             }
           >
-            Review approved 20/2 upgrade
+            {value.strategy_version === '3.3.0'
+              ? 'Review 3.4.0 entry rules'
+              : 'Review approved 20/2 upgrade'}
           </Button>
         )}
         {feeNeedsReview && (

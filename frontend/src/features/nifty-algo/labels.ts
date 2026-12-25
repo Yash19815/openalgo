@@ -18,6 +18,35 @@ const LABELS: Record<string, string> = {
     "The contract no longer matches today's contract list. Wait for the next assessment.",
   RUNNER_RESTORE_FAILED:
     'Position monitoring could not restart. Check the server logs and restore monitoring before starting entries.',
+  // Scheduled PCR readings (3.4.0). The page shows these sentences without the code.
+  PCR_FIRST_READING_PENDING:
+    'The first reading of the day is taken at 09:30. New entries wait for it.',
+  PCR_READING_DUE: 'The reading for this hour is being taken. New entries wait for it.',
+  PCR_ENTRY_WINDOW_CLOSED:
+    'The entry window has closed for today. Readings start again on the next trading day.',
+  PCR_MARKET_CLOSED: 'The market is closed today. Readings start again on the next trading day.',
+  PCR_CALENDAR_UNCONFIRMED:
+    'Trading days are not confirmed. Approve this year on the Session Calendar page.',
+  PCR_MONITOR_DISCONNECTED:
+    'The paper monitor is not running. Choose Connect paper monitor on the Dashboard.',
+  PCR_STRATEGY_UPDATE_PENDING:
+    'The strategy update is waiting. Scheduled readings start once open positions and pending orders are closed and the update is saved.',
+  PCR_QUOTES_UNAVAILABLE:
+    'Your broker did not return the option quotes. Check that you are logged in to your broker. The reading is tried again automatically.',
+  PCR_CONTRACT_MISSING:
+    'Your broker left out some option contracts, so the reading was not used. It is tried again automatically.',
+  PCR_CONTRACT_ERROR:
+    'Your broker could not quote some option contracts, so the reading was not used. It is tried again automatically.',
+  PCR_CALL_TOTAL_ZERO:
+    'Your broker reported no call contracts to compare, so the reading was not used. It is tried again automatically.',
+  PCR_EXPIRY_UNAVAILABLE:
+    'No option contracts are listed for the chosen expiry. Check the PCR expiry in Strategy Settings.',
+  MARKET_DATA_AUTH_UNAVAILABLE:
+    'OpenAlgo has no API key to read quotes with. Create one on the API Key page.',
+  MASTER_UNIVERSE_INVALID:
+    "Today's contract list is incomplete. Download it again on the Master Contract page.",
+  INSTRUMENT_MASTER_BROKER_MISMATCH:
+    "Today's contract list belongs to another broker. Download it again on the Master Contract page.",
   // Live readiness (Phase 5)
   BROKER_STATUS_UNAVAILABLE: 'Broker status could not be read',
   API_MISSING: 'Broker or OpenAlgo API key missing',

@@ -3,8 +3,10 @@ from math import isfinite
 from zoneinfo import ZoneInfo
 
 from .confidence import signal_strength
+from .config import LEGACY_STRATEGY_VERSIONS
 from .fees import estimate_metadata
 from .indicators import adx, macd, supertrend, vwap
+from .pcr_schedule import usable
 
 
 def completed_series(bars, now, token, timeframe):
@@ -50,6 +52,19 @@ def snapshot(bars, config):
         "price": bars[-1].close,
         "end": bars[-1].end.isoformat(),
     }
+
+
+def valid_pcr(pcr, now, config):
+    """The validity rule of the configuration's own version, live and replayed."""
+    if config.strategy_version not in LEGACY_STRATEGY_VERSIONS:
+        return usable(pcr, now, config)
+    return (
+        pcr is not None
+        and pcr.kind == config.pcr_kind
+        and pcr.coverage == 1
+        and pcr.verified
+        and 0 <= (now - pcr.source_time).total_seconds() <= config.pcr_max_age
+    )
 
 
 class Rules:
@@ -123,27 +138,37 @@ class Rules:
             "Same NIFTY future price/VWAP within extension limit",
             vw is not None,
         )
-        valid_pcr = (
-            pcr is not None
-            and pcr.kind == config.pcr_kind
-            and pcr.coverage == 1
-            and pcr.verified
-            and 0 <= (now - pcr.source_time).total_seconds() <= config.pcr_max_age
-        )
-        pcr_ok = valid_pcr and (
-            pcr.value >= config.pcr_bull if direction == 1 else pcr.value < config.pcr_bear
-        )
-        gate(
-            "R-PCR",
-            pcr_ok,
-            "Verified complete scoped PCR, matching definition and timestamp",
-            valid_pcr,
-        )
+        pcr_valid = valid_pcr(pcr, now, config)
+        if config.strategy_version in LEGACY_STRATEGY_VERSIONS:
+            pcr_ok = pcr_valid and (
+                pcr.value >= config.pcr_bull if direction == 1 else pcr.value < config.pcr_bear
+            )
+            pcr_detail = "Verified complete scoped PCR, matching definition and timestamp"
+        else:
+            # Between the two levels PCR is neutral and the other gates decide.
+            pcr_ok = pcr_valid and (
+                pcr.value >= config.pcr_bear if direction == 1 else pcr.value < config.pcr_bull
+            )
+            pcr_detail = (
+                f"Scheduled PCR reading: below {config.pcr_bear:g} blocks CE, "
+                f"{config.pcr_bull:g} and above blocks PE"
+            )
+        gate("R-PCR", pcr_ok, pcr_detail, pcr_valid)
         if config.previous_candle_break:
             passed = len(bars) > 1 and (
                 bars[-1].close > bars[-2].high if direction == 1 else bars[-1].close < bars[-2].low
             )
             gate("R-CANDLE", passed, "Previous completed candle high/low break")
+        if config.volume_confirmation:
+            lookback = config.volume_lookback
+            volumes = [bar.volume for bar in bars[-lookback - 1 :]]
+            known = len(volumes) == lookback + 1 and None not in volumes
+            gate(
+                "R-VOLUME",
+                known and volumes[-1] * lookback > sum(volumes[:-1]),
+                f"Latest completed candle volume above the average of the {lookback} before it",
+                known,
+            )
         eligible = bool(direction) and all(c["state"] == "PASS" for c in checks)
         confidence = None
         if eligible:
@@ -169,9 +194,9 @@ class Rules:
             (
                 "pcr",
                 "R-PCR",
-                pcr.value if valid_pcr else None,
+                pcr.value if pcr_valid else None,
                 (1 if pcr.value >= config.pcr_bull else -1 if pcr.value < config.pcr_bear else 0)
-                if valid_pcr
+                if pcr_valid
                 else None,
             ),
         ):
@@ -179,7 +204,7 @@ class Rules:
             indicator_states[name] = {
                 "value": value,
                 "timestamp": pcr.source_time.isoformat()
-                if name == "pcr" and valid_pcr
+                if name == "pcr" and pcr_valid
                 else snap.get("end"),
                 "valid": check["state"] != "UNAVAILABLE",
                 "gate": check["state"],

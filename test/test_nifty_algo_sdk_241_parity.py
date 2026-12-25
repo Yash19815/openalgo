@@ -34,13 +34,18 @@ def legacy_31(**changes):
     evidence that the indicator mathematics did not change when 3.2.0 narrowed
     the window to ages 0..2 (approved 2026-11-24).
     """
-    values = StrategyConfig(**({"atr_period": 10, "atr_multiplier": 3} | changes)).model_dump(
-        mode="json"
-    )
+    values = StrategyConfig(
+        **({"strategy_version": "3.3.0", "atr_period": 10, "atr_multiplier": 3} | changes)
+    ).model_dump(mode="json")
     values.update(
         strategy_version="3.1.0", confidence_method="five-indicator-v1", crossover_freshness=3
     )
     return StrategyConfig.model_validate(values)
+
+
+def current_window():
+    """The current crossover window alone: the census predates the zero-line default."""
+    return StrategyConfig(atr_period=10, atr_multiplier=3, macd_zero_required=False)
 
 
 PATTERNS = ("rising", "falling", "sideways", "volatile", "reversal", "low_volatility")
@@ -731,7 +736,7 @@ def decision_disagreements(seed_count=64, isolate_direction=True, config=None):
     """
     disagreements = {gate: [] for gate in GATES}
     side_changes = []
-    config = config or StrategyConfig(atr_period=10, atr_multiplier=3)
+    config = config or current_window()
     for seed in range(seed_count):
         bars = fixture_bars(seed=seed)
         custom, sdk = comparison(bars)
@@ -763,7 +768,7 @@ def decision_disagreements(seed_count=64, isolate_direction=True, config=None):
 def test_deterministic_decision_disagreement_census(isolate_direction, legacy):
     disagreements, side_changes = decision_disagreements(
         isolate_direction=isolate_direction,
-        config=legacy_31() if legacy else StrategyConfig(atr_period=10, atr_multiplier=3),
+        config=legacy_31() if legacy else current_window(),
     )
     if legacy:
         macd = ([] if isolate_direction else [(4, 79), (4, 80), (4, 81)]) + [
@@ -806,7 +811,7 @@ def test_deterministic_decision_disagreement_census(isolate_direction, legacy):
 def test_named_fixture_native_direction_gate_disagreements(legacy, pattern, counts, side_changes):
     bars = fixture_bars(pattern)
     custom, sdk = comparison(bars)
-    config = legacy_31() if legacy else StrategyConfig(atr_period=10, atr_multiplier=3)
+    config = legacy_31() if legacy else current_window()
     actual_counts = dict.fromkeys(GATES, 0)
     actual_sides = 0
     for i in range(79, 525):

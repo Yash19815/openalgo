@@ -41,6 +41,7 @@ import {
 } from './api'
 import { CalendarBanner, CalendarPanel } from './CalendarPanel'
 import { KeySettings } from './KeySettings'
+import { PcrPanel } from './PcrPanel'
 import { Panel } from './parts'
 import { ReportsPanel } from './ReportsPanel'
 import { RiskLocksPanel } from './RiskLocksPanel'
@@ -409,6 +410,7 @@ export default function Workspace() {
               <Resource name="indicators" title="Algorithm confluence" />
               <Resource name="risk" title="Risk & safety" />
             </div>
+            <PcrPanel />
             <Resource name="signals" title="Latest signal decisions" records />
           </>
         )}
@@ -424,6 +426,7 @@ export default function Workspace() {
               {assessment.error && <p role="alert">{assessment.error.message}</p>}
               {assessment.isSuccess && <output>Assessment recorded.</output>}
             </div>
+            <PcrPanel />
             <Resource name="indicators" title="Five-indicator state" />
             <SelectorPanel />
             <Resource name="signals" title="Persisted decisions" records />

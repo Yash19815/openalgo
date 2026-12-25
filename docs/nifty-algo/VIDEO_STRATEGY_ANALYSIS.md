@@ -17,6 +17,20 @@ The following brief paraphrases summarize the secondary source. Timestamps ident
 
 The summary associates MACD histogram with volume. The implementation must calculate histogram as MACD line minus signal line. All combined automation conditions retain `RESEARCH_ASSUMPTION` status. [Secondary summary](https://videohighlight.com/v/94Vph1miSYg)
 
+## Strategy 3.4.0
+
+The 3.4.0 entry rules below were chosen from this secondary summary. They are not
+verified from the footage, and the open verification work below still applies.
+
+| Rule | 3.4.0 | Taken from the secondary summary | Owner's implementation choice |
+| --- | --- | --- | --- |
+| R-PCR | Below 1.0 blocks CE, 1.0 to below 1.5 is neutral, 1.5 and above blocks PE | The levels 1.0 and 1.5 | Reading them as option-buying permissions, the neutral band, OI by default, one expiry and hourly readings |
+| R-MACD | Line above zero for CE, below zero for PE, by default | The zero line | The three-candle crossover window |
+| R-CANDLE | Close beyond the previous candle's high or low, by default | Candle confirmation | The exact comparison |
+| R-VOLUME | Latest closed 5-minute futures candle above the average of the 20 before it | Volume confirmation | The instrument, the average and its length |
+
+All four keep `RESEARCH_ASSUMPTION` status.
+
 ## Calculation and automation contracts
 
 | Rule | Inputs and outputs | Candidate confirmation | Exit use | Classification |

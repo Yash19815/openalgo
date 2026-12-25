@@ -383,7 +383,7 @@ def test_capture_job_attaches_once_and_runs_in_its_own_app_context(store, monkey
     runner = attach_runner(app, scheduler, USER)
     assert attach_runner(app, scheduler, USER) is runner
     jobs = scheduler.add_job.call_args_list
-    assert len(jobs) == 4
+    assert len(jobs) == 5
     capture = next(call for call in jobs if call.kwargs["id"].endswith(":capture"))
     assert capture.kwargs["seconds"] == 5
     assert capture.kwargs["max_instances"] == 1 and capture.kwargs["coalesce"]
@@ -392,7 +392,7 @@ def test_capture_job_attaches_once_and_runs_in_its_own_app_context(store, monkey
     assert invoked == [True] and not has_app_context()
 
 
-@pytest.mark.parametrize("fail_at", [2, 3, 4])
+@pytest.mark.parametrize("fail_at", [2, 3, 4, 5])
 def test_capture_scheduler_failure_rolls_back_all_registered_jobs(store, fail_at):
     app = Flask(__name__)
     app.extensions["nifty_algo_store"] = store

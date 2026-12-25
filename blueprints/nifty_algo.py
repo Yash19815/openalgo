@@ -19,6 +19,8 @@ from services.nifty_algo.analytics_report import analytics_pdf
 from services.nifty_algo.config import StrategyConfig, active_configuration
 from services.nifty_algo.ledger_analytics import AnalyticsDataError
 from services.nifty_algo.paper_executor import NiftyPaperExecutor
+from services.nifty_algo.pcr_schedule import read as read_pcr
+from services.nifty_algo.pcr_schedule import status as pcr_status
 from services.nifty_algo.safe_logging import log_failure
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -301,10 +303,16 @@ def assessment():
             code="DATA_AUTH_UNAVAILABLE",
             message="Configure the native OpenAlgo market-data session first.",
         ), 409
-    state = store().read(session["user"])
+    user = session["user"]
+    state = store().read(user)
     config = active_configuration(state["configuration"])
     try:
-        decision = assess_current(key, config)
+        decision = assess_current(
+            key,
+            config,
+            # The latest stored reading only: this action never starts a fetch.
+            pcr_reader=lambda config, now: read_pcr(store(), user, config, now),
+        )
     except ValueError:
         return jsonify(
             status="error",
@@ -343,6 +351,23 @@ def indicators():
             "checks": decisions[0].get("checks"),
             "pcr_readiness": decisions[0].get("pcr_readiness"),
         }
+    )
+
+
+@nifty_algo_bp.route("/pcr")
+@check_session_validity
+def pcr():
+    """The usable scheduled PCR reading, or why there is none. Starts no fetch."""
+    user = session["user"]
+    config = StrategyConfig.model_validate(store().read(user)["configuration"])
+    return success(
+        pcr_status(
+            store(),
+            user,
+            config,
+            datetime.now(UTC),
+            monitoring=bool(_runner_status(user).get("operational")),
+        )
     )
 
 

@@ -213,8 +213,36 @@ def warmed_frame(at=NOW):
     return row
 
 
+def confirmed_frame(at=NOW):
+    """A frame that also passes the 3.4.0 zero-line, candle, volume and PCR rules."""
+    row = warmed_frame(at)
+    bars = row["payload"]["minute_bars"]
+    opening = len(bars) - 75
+    previous_close = 22000.0
+    for index, bar in enumerate(bars):
+        minute = index - opening
+        close = 22000 + min(index, opening) * 0.2
+        if minute >= 0:
+            close -= min(minute, 59) * 0.02
+        if minute >= 60:
+            close += (minute - 59) * 1.5
+        bar.update(
+            open=previous_close,
+            high=max(previous_close, close) + 0.5,
+            low=min(previous_close, close) - 0.5,
+            close=close,
+            volume=1200 if minute >= 70 else 1000,
+        )
+        previous_close = close
+    # The 09:30 reading, available from the completion of its fetch.
+    completed = (at - timedelta(minutes=59)).isoformat()
+    row["payload"]["pcr"].update(slot=(at - timedelta(hours=1)).isoformat(), source_time=completed)
+    row["payload"]["pcr_available_at"] = completed
+    return row
+
+
 def test_actual_five_indicator_pipeline_has_execution_grade_fixture():
-    row = warmed_frame()
+    row = confirmed_frame()
     parsed = replay.MarketFrame.model_validate(replay.validate_frame(row["payload"], NOW))
     decision = replay.decision_at(parsed, NOW, CONFIG)
     assert decision["eligible"], (decision["checks"], decision["snapshot"], decision["higher"])

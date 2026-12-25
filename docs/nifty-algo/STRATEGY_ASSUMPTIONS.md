@@ -1,6 +1,6 @@
 # Strategy assumptions and rule provenance
 
-Current strategy configuration: 3.3.0. The strategy is a research hypothesis, not a
+Current strategy configuration: 3.4.0. The strategy is a research hypothesis, not a
 calibrated probability model or a claim of historical profitability.
 
 The current phase requirements in PAPER_SYSTEM_DESIGN.md supersede the older
@@ -15,12 +15,63 @@ later changes.
 - Profit target: a deterministic strength-sensitive percentage between 10% and 15% of entry premium.
 - Five mandatory gates, completed 5-minute entries and 15-minute confirmation, independent risk approval, long NIFTY CE/PE only, isolated paper execution.
 
+## Entry rules in 3.4.0
+
+Provenance: the 3.4.0 PCR levels, the MACD zero line and the candle and volume
+confirmation come from a secondary summary of the video. They are not verified
+from the footage;
+see [VIDEO_STRATEGY_ANALYSIS.md](VIDEO_STRATEGY_ANALYSIS.md). The reading
+times, the retry timing, the 15-minute allowance and the 20-candle volume
+average are the owner's implementation choices, not claims about the video.
+Every rule below remains a research assumption.
+
+| Rule | 3.4.0 | 3.3.0 and earlier |
+| --- | --- | --- |
+| PCR source | One reading over REST at 09:30, 10:30, 11:30, 12:30, 13:30 and 14:30 IST | Websocket quotes at most 90 seconds old and 5 seconds apart |
+| PCR below 1.0 | CE blocked, PE allowed | The same |
+| PCR from 1.0 to below 1.5 | Neutral: both sides allowed, no PCR points | Both sides blocked |
+| PCR 1.5 and above | CE allowed, PE blocked | The same |
+| MACD zero line (`macd_zero_required`) | On by default: CE above zero, PE below zero | Off by default |
+| Previous candle (`previous_candle_break`) | On by default: CE closes above the previous high, PE below the previous low | Off by default |
+| Volume (`volume_confirmation`, `volume_lookback`) | On by default: the latest closed 5-minute futures candle has more volume than the average of the 20 closed candles before it | No such rule |
+
+**The scheduled reading.** Each reading covers every listed CE and PE strike of
+one expiry in today's verified instrument master, requested through the shared
+multi-quote service with its own batching and rate limits. The ratio is total
+put OI over total call OI, or volume when `pcr_kind` is `VOLUME`. A missing or
+errored contract, or a call total of zero, rejects the whole reading; nothing is
+estimated or filled in. OI of zero on a contract is valid. The Angel mapping
+reports a missing OI as zero, so the number of zero-OI contracts is stored and
+logged with each reading.
+
+The broker's reply carries no exchange time for these totals. The start and the
+completion of the fetch are recorded, and the completion is only when the reading
+became available to the strategy. The 90-second and 5-second limits do not apply.
+
+A failed fetch is tried again after 20 seconds up to three times, then once a
+minute until it succeeds or the next reading is due. A reading may be used until
+15 minutes after the next one is due, never on another day, and the 14:30
+reading until the entry window closes. After that PCR is unavailable and entries
+are blocked. A restart reuses the stored reading of the current time. Nothing is
+fetched on a closed day, outside the session, or by Assess native history.
+
+**Volume.** The average spans the previous session early in the day, because it
+counts closed candles, not candles of today. A missing or invalid volume makes
+the rule unavailable and blocks the entry.
+
+**Moving from 3.3.0.** The migration switches on the zero-line, candle and volume
+rules and keeps every other setting. It waits until there is no open position and
+no pending order, and leaves entries paused. Stored 3.1.0, 3.2.0 and 3.3.0 records
+keep their identity, their rules and their charges. Exits, risk limits, sizing,
+the entry window, SuperTrend, ADX, VWAP and strike selection are unchanged.
+
 ## Research defaults retained or introduced
 
 Analysis uses the nearest eligible NIFTY future's actual OHLCV. Spot is a
 separate strike reference. New configurations use SuperTrend ATR 20 and multiplier 2 on both timeframes; MACD uses
 12/26/9 and a recent crossover (below); ADX uses Wilder 14
-and minimum 25. Zero-line and DI confirmation remain configurable. Session
+and minimum 25. Zero-line and DI confirmation remain configurable (zero-line is
+on by default from 3.4.0). Session
 VWAP uses the same future's completed entry-candle typical price and volume;
 missing session opening data or volume blocks execution, including a current
 session whose first completed entry candle does not start at the open. Maximum
@@ -38,9 +89,10 @@ the window.
 PCR defaults to OI, with volume explicitly selectable. Scope is one dated
 expiry's full native master strike universe, not the 47-strike tracker window.
 An optional `pcr_expiry` preserves a selected expiry; otherwise the nearest
-eligible expiry is chosen. CE and PE must cover identical strikes. Maximum
-source age is 90 seconds and maximum cross-leg skew is five seconds. Bullish
-support starts at 1.5; bearish support is below 1.0. The midpoint does not pass.
+eligible expiry is chosen. CE and PE must cover identical strikes. Up to 3.3.0 the
+maximum source age is 90 seconds, the maximum cross-leg skew is five seconds and
+a value from 1.0 to below 1.5 passes neither side; 3.4.0 uses the scheduled reading
+and levels above.
 The exact complete-market coverage and subscription entitlement require real
 broker verification. Unknown master freshness or missing source fields block.
 
@@ -76,8 +128,8 @@ completed 5-minute candles. The crossover candle is age 0; ages 0, 1 and 2
 qualify, while age 3 or older does not.
 
 Forming candles never count. The crossover must also match the trade
-direction and the histogram must still agree with it; the optional zero-line
-confirmation is unchanged. `crossover_freshness` defaults to 2 and cannot
+direction and the histogram must still agree with it. The zero-line confirmation
+is on by default from 3.4.0 and optional. `crossover_freshness` defaults to 2 and cannot
 exceed 2; 0 and 1 are stricter choices.
 
 Resolution note, 2026-11-24: strategy 3.1.0 compared `cross_age <= 3`, which
@@ -118,7 +170,7 @@ ATM; it refuses a missing adjacent strike instead of substituting a deeper one.
 Pending primary entries expire at the earliest of their TTL, configured entry
 cutoff, 14:45 IST and five minutes before session close, including replay.
 
-## Strength method: five-indicator-v2-pinned (3.3.0)
+## Strength method: five-indicator-v2-pinned (3.3.0 and 3.4.0)
 
 Scoring runs only after every mandatory gate passes. Each component is clipped
 to [0,1], receives weight 0.2 and contributes at most 20 points:
@@ -129,7 +181,7 @@ to [0,1], receives weight 0.2 and contributes at most 20 points:
 | MACD | Half crossover recency `1 - age/3`, half directional histogram / ATR |
 | VWAP | `1 - abs(extension_bps)/configured_limit`; passing directional alignment is mandatory |
 | ADX | `(ADX - minimum)/max(1,100-minimum)` |
-| PCR | Directional margin beyond the qualifying threshold divided by that threshold |
+| PCR | Directional margin beyond the qualifying threshold divided by that threshold; a neutral 3.4.0 reading earns 0 |
 
 Contributions retain normalized values, weights, points and explanations.
 The sum, rounded to six decimals, is a strength score from 0 to 100.

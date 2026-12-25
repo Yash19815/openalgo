@@ -14,6 +14,7 @@ from services.nifty_algo.assessment import assess_current
 from services.nifty_algo.config import StrategyConfig
 from services.nifty_algo.native_data import NativeDataAdapter
 from services.nifty_algo.paper_executor import NiftyPaperExecutor
+from services.nifty_algo.pcr_schedule import ScheduledPCR
 from services.nifty_algo.runner import NiftyRunner, attach_runner
 from test.nifty_calendar_helpers import seed_nifty_calendar_dependencies
 from test.test_nifty_algo_paper_executor import IST, NOW, USER, running
@@ -146,7 +147,7 @@ def pipeline(market=None, master=None):
     )
 
 
-def assess(native, now=NOW, rows=None, config=None):
+def assess(native, now=NOW, rows=None, config=None, pcr_reader=None):
     return assess_current(
         "offline-only",
         config or StrategyConfig(),
@@ -158,8 +159,29 @@ def assess(native, now=NOW, rows=None, config=None):
             200,
         ),
         session_reader=session,
+        pcr_reader=pcr_reader,
         observation_only=False,
     )
+
+
+def assess_confirmed(native, now=NOW, rows=None, config=None):
+    """The current rules, with the 09:30 PCR reading and a rise in volume on the last candle."""
+    slot = NOW - timedelta(hours=1)
+    reading = ScheduledPCR(
+        value=2,
+        kind="OI",
+        scope="OFFLINE",
+        source_time=slot + timedelta(seconds=5),
+        slot=slot,
+        coverage=1,
+        verified=True,
+    )
+    latest = (now - timedelta(minutes=5)).timestamp()
+    rows = [
+        row | {"volume": 150} if row["timestamp"] >= latest else row
+        for row in rows or minute_rows()
+    ]
+    return assess(native, now, rows, config, lambda config, now: {"pcr": reading, "reason": None})
 
 
 @pytest.mark.parametrize("period,factor,expected", ((10, 3, 61.970368), (20, 2, 62.646103)))
@@ -168,7 +190,9 @@ def test_real_calculations_connect_complete_pcr_to_eligible_confidence(period, f
     market = DeterministicMarket()
     market.stamp = now
     decision = assess(
-        pipeline(market), now=now, config=StrategyConfig(atr_period=period, atr_multiplier=factor)
+        pipeline(market),
+        now=now,
+        config=StrategyConfig(strategy_version="3.3.0", atr_period=period, atr_multiplier=factor),
     )
     assert decision["eligible"]
     assert all(c["state"] == "PASS" for c in decision["checks"])
@@ -258,7 +282,7 @@ def test_offline_end_to_end_runner_never_calls_order_services(store, monkeypatch
     exe = NiftyPaperExecutor(
         store, USER, config, market, clock=lambda: market.stamp, session_reader=session
     )
-    reads = Mock(side_effect=lambda config, now: assess(native, now, history, config))
+    reads = Mock(side_effect=lambda config, now: assess_confirmed(native, now, history, config))
     runner = NiftyRunner(
         store,
         USER,
@@ -329,7 +353,7 @@ def test_scheduler_attaches_once_with_independent_exit_job(store):
     scheduler = Mock()
     runner = attach_runner(app, scheduler, USER)
     assert attach_runner(app, scheduler, USER) is runner
-    assert scheduler.add_job.call_count == 4
+    assert scheduler.add_job.call_count == 5
     calls = scheduler.add_job.call_args_list
     assert calls[0].kwargs["seconds"] == 1 and calls[1].kwargs["seconds"] == 5
     assert calls[2].kwargs["id"].endswith(":reports") and calls[2].kwargs["seconds"] == 60
