@@ -43,6 +43,20 @@ it('queues the replay once and never offers to change active settings', async ()
   expect(screen.queryByRole('button', { name: /apply|activate/i })).not.toBeInTheDocument()
 })
 
+it('shows a rejection recorded twice as two lines', async () => {
+  const twice = split('COMPLETE', null)
+  twice.rejections.push({ ...twice.rejections[0] })
+  api.read.mockResolvedValue({
+    status: 'COMPLETE',
+    sha256: 'abc123',
+    result: {
+      variants: [{ name: 'A', configuration_id: 'cfg-a', profit_lock: false, splits: [twice] }],
+    },
+  })
+  mount()
+  expect(await screen.findAllByText(/MONTHLY_LOSS_LOCK/)).toHaveLength(2)
+})
+
 it('shows unavailable, never zero, for a split withheld by the evidence gate', async () => {
   api.read.mockResolvedValue({
     status: 'COMPLETE',

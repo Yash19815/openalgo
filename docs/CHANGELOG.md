@@ -14,6 +14,8 @@ fix, live in [docs/releases](releases/).
   the reader used for NIFTY calendar PDFs.
 - A NIFTY request carrying a number too large for the database is refused with
   "Number out of range" instead of failing as a server error.
+- Unsaved edits to a NIFTY holiday calendar draft stay on screen when a refresh
+  fails or a newer draft arrives. Both used to close the editor.
 
 ### NIFTY algo: strategy 3.4.0
 

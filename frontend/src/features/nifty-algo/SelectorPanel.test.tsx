@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { SelectorPanel } from './SelectorPanel'
 
@@ -98,6 +98,17 @@ it('shows ranked identities and rejection evidence without order controls or inv
   expect(
     screen.queryByRole('button', { name: /buy|sell|trade|resume|live/i })
   ).not.toBeInTheDocument()
+})
+
+it('shows a contract recorded twice as two rows', async () => {
+  const [first] = evidence.payload.candidates
+  api.read.mockResolvedValue({
+    ...evidence,
+    payload: { ...evidence.payload, candidates: [first, first] },
+  })
+  renderPanel()
+  const list = await screen.findByRole('list', { name: 'Contract candidate evidence' })
+  expect(within(list).getAllByRole('heading', { name: /OFFLINE_ATM/ })).toHaveLength(2)
 })
 
 it('shows empty evidence honestly', async () => {

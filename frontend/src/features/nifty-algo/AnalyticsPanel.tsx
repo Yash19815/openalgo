@@ -108,6 +108,7 @@ export function AnalyticsPanel() {
   })
   const data = query.isError ? undefined : query.data
   const metrics = data?.metrics
+  // react-doctor-disable-next-line react-doctor/query-mutation-missing-invalidation -- downloads a PDF and changes no server data, so there is no cache to refresh
   const pdf = useMutation({
     mutationFn: async () => {
       if (!data) return
