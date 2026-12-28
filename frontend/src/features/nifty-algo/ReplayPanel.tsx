@@ -2,9 +2,33 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { type ExperimentSummary, inspectExperiment, niftyKeys, readNifty } from './api'
+import {
+  type ExperimentSummary,
+  inspectExperiment,
+  niftyKeys,
+  type RecordingList,
+  readNifty,
+} from './api'
 import { ExecutionComparison } from './ExecutionComparison'
-import { Panel } from './parts'
+import { experimentName } from './ExperimentsPanel'
+import { amount, istInstant, quantity } from './format'
+import { codeLabel } from './labels'
+import {
+  Actions,
+  Choice,
+  DataTable,
+  DetailList,
+  Failure,
+  Field,
+  Fields,
+  Loading,
+  Note,
+  Reasons,
+  Section,
+  Status,
+  Subsection,
+  When,
+} from './parts'
 import { ResearchOperations } from './ResearchOperations'
 
 interface Inspection {
@@ -28,6 +52,8 @@ interface ReplayPage {
     payload: { token: string; bid: string | null; ask: string | null }
   }[]
 }
+
+const isQuote = (item: ReplayPage['items'][number]) => !item.kind || item.kind === 'QUOTE'
 
 export function ReplayPanel() {
   const [id, setId] = useState('')
@@ -54,157 +80,196 @@ export function ReplayPanel() {
     enabled: request !== null,
     queryFn: () =>
       readNifty<ReplayPage>(
-        `research/experiments/${request?.id}/replay?${new URLSearchParams({ as_of: `${request?.clock}Z`, after: String(request?.after ?? 0) })}`
+        `research/experiments/${request?.id}/replay?${new URLSearchParams({ as_of: request?.clock ?? '', after: String(request?.after ?? 0) })}`
       ),
     retry: false,
   })
-  const validClock = clock !== '' && Number.isFinite(Date.parse(`${clock}Z`))
+  // The strategy's own recordings name each instrument; a quote carries only its token.
+  const recordings = useQuery({
+    queryKey: [...niftyKeys.all, 'research/recordings'],
+    queryFn: () => readNifty<RecordingList>('research/recordings'),
+    enabled: request !== null,
+    retry: false,
+  })
+  const symbols = new Map(
+    (recordings.data?.items ?? []).flatMap((row) =>
+      (row.capture?.scope?.instruments ?? []).map((item) => [item.token, item.symbol] as const)
+    )
+  )
+  const at = istInstant(clock)
   const current =
-    request?.id === id && request?.clock === clock && !page.isError ? page.data : undefined
+    request?.id === id && request?.clock === at && !page.isError ? page.data : undefined
   const bundle = experiments.data?.items.find((item) => item.id === id)?.execution_bundle === true
   return (
-    <Panel title="Historical Replay Lab">
+    <>
       <ResearchOperations />
-      <p className="nifty-muted">
-        RESEARCH only. Replays sealed evidence by receipt availability. Financial results require
-        validated futures, PCR, spot, candidate metadata and executable depth. Missing evidence
-        stays unavailable.
-      </p>
-      <label htmlFor="nifty-replay-experiment">Experiment</label>
-      <select
-        id="nifty-replay-experiment"
-        value={id}
-        disabled={experiments.isError || experiments.isPending}
-        onChange={(event) => {
-          setId(event.target.value)
-          setRequest(null)
-          create.reset()
-        }}
+      <Section
+        title="Replay a recording"
+        description="Shows recorded data in the order it arrived. Profit and loss appear only when a recording holds everything the strategy needs."
       >
-        <option value="">Select an immutable experiment</option>
-        {!experiments.isError &&
-          experiments.data?.items?.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.id}
-            </option>
-          ))}
-      </select>
-      {experiments.isError && (
-        <p role="alert">Experiment list unavailable. Reload the workspace before continuing.</p>
-      )}
-      {experiments.isPending && <output>Loading experiments...</output>}
-      {id && (
-        <>
-          <ExecutionComparison key={id} id={id} />
-          {bundle ? (
-            <p>
-              Multi-session bundle: use the isolated comparison worker above. Inspect individual
-              recordings for raw evidence.
-            </p>
-          ) : (
-            <>
-              <Button
-                variant="outline"
-                disabled={create.isPending || create.isError || experiments.isError}
-                onClick={() => create.mutate()}
-              >
-                Inspect and save dataset coverage
-              </Button>
+        <Fields>
+          <Field id="nifty-replay-experiment" label="Experiment">
+            <Choice
+              id="nifty-replay-experiment"
+              value={id}
+              placeholder="Choose an experiment"
+              disabled={experiments.isError || experiments.isPending}
+              options={
+                experiments.isError
+                  ? []
+                  : (experiments.data?.items ?? []).map((item) => [item.id, experimentName(item)])
+              }
+              onChange={(next) => {
+                setId(next)
+                setRequest(null)
+                create.reset()
+              }}
+            />
+          </Field>
+        </Fields>
+        {experiments.isPending && <Loading label="Loading experiments" rows={1} />}
+        {experiments.isError && (
+          <Failure onRetry={() => experiments.refetch()}>Experiment list unavailable.</Failure>
+        )}
+        {id && <ExecutionComparison key={id} id={id} />}
+        {id && bundle && (
+          <Note>
+            This experiment covers several recordings. To step through quotes, choose an experiment
+            made from a single recording.
+          </Note>
+        )}
+        {id && !bundle && (
+          <>
+            <Subsection
+              title="What the recording holds"
+              actions={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={create.isPending || create.isError || experiments.isError}
+                  onClick={() => create.mutate()}
+                >
+                  Check recorded data
+                </Button>
+              }
+            >
               {create.isError && (
-                <p role="alert">
-                  Inspection outcome unavailable. Inspect saved results before retrying.
-                </p>
+                <Failure>
+                  The check may or may not have finished. Choose the experiment again to see any
+                  saved result.
+                </Failure>
               )}
               {inspection.isError && (
-                <p role="alert">Saved research result unavailable or failed verification.</p>
+                <Failure>The saved check is unavailable or did not pass its data check.</Failure>
               )}
               {!inspection.isError && inspection.data && (
                 <>
-                  <p>
-                    {inspection.data.result.fidelity}: {inspection.data.result.samples} quote
-                    samples
-                  </p>
-                  <p>
-                    Immutable result hash:{' '}
-                    <code style={{ overflowWrap: 'anywhere' }}>{inspection.data.sha256}</code>
-                  </p>
-                  <ul>
-                    {Object.entries(inspection.data.result.split_counts).map(([split, count]) => (
-                      <li key={split}>
-                        {split}: {count} samples
-                      </li>
-                    ))}
-                  </ul>
-                  <p>
-                    Full execution refused:{' '}
-                    {inspection.data.result.full_execution_refused.join(', ')}
-                  </p>
-                  <ul>
-                    {inspection.data.result.variants.map((variant) => (
-                      <li key={variant.name}>
-                        {variant.name}: {variant.status}; no performance calculated
-                      </li>
-                    ))}
-                  </ul>
+                  <DetailList
+                    rows={[
+                      ['Quotes recorded', quantity(inspection.data.result.samples)],
+                      ...Object.entries(inspection.data.result.split_counts).map(
+                        ([split, count]): [string, string] => [
+                          `Quotes in ${codeLabel(split).toLowerCase()} period`,
+                          quantity(count),
+                        ]
+                      ),
+                    ]}
+                  />
+                  <Note>
+                    Profit and loss cannot be worked out from this recording. It is missing:
+                  </Note>
+                  <Reasons
+                    codes={inspection.data.result.full_execution_refused}
+                    label="Missing from the recording"
+                    empty="Nothing is missing."
+                  />
                 </>
               )}
-              <label htmlFor="nifty-replay-clock">Replay clock (UTC)</label>
-              <Input
-                id="nifty-replay-clock"
-                type="datetime-local"
-                value={clock}
-                onChange={(event) => {
-                  setClock(event.target.value)
-                  setRequest(null)
-                }}
-              />
-              <Button
-                variant="outline"
-                disabled={!validClock || page.isFetching || experiments.isError}
-                onClick={() => setRequest({ id, clock, after: 0 })}
-              >
-                Start evidence replay
-              </Button>
-              {page.isFetching && <output>Verifying and reading recorded evidence...</output>}
-              {page.isError && (
-                <p role="alert">Replay unavailable. Clock or stored evidence failed validation.</p>
-              )}
-              {current && (
-                <>
-                  <p>
-                    Quote evidence only. No orders, fills, realized returns or active settings
-                    changes.
-                  </p>
-                  <ul>
-                    {current.items.map((item) => (
-                      <li key={item.sequence}>
-                        #{item.sequence}{' '}
-                        {item.kind && item.kind !== 'QUOTE' ? (
-                          `${item.kind} observation`
-                        ) : (
-                          <>
-                            {item.payload.token}: bid {item.payload.bid ?? 'Unavailable'} / ask{' '}
-                            {item.payload.ask ?? 'Unavailable'}
-                            {`; source ${item.source_time}; available ${item.available_at}`}
-                          </>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                  {!current.items.length && <p>No further evidence available at this clock.</p>}
+            </Subsection>
+            <Subsection
+              title="Step through quotes"
+              note="Quotes only. Nothing here is an order, a fill or a return."
+            >
+              <Fields>
+                <Field id="nifty-replay-clock" label="Show data received up to (IST)">
+                  <Input
+                    id="nifty-replay-clock"
+                    type="datetime-local"
+                    step={1}
+                    value={clock}
+                    onChange={(event) => {
+                      setClock(event.target.value)
+                      setRequest(null)
+                    }}
+                  />
+                </Field>
+              </Fields>
+              <Actions>
+                <Button
+                  variant="outline"
+                  disabled={!at || page.isFetching || experiments.isError}
+                  onClick={() => at && setRequest({ id, clock: at, after: 0 })}
+                >
+                  Show quotes
+                </Button>
+                {current && (
                   <Button
                     variant="outline"
                     disabled={!current.items.length || page.isFetching}
-                    onClick={() => setRequest({ id, clock, after: current.next_after })}
+                    onClick={() => at && setRequest({ id, clock: at, after: current.next_after })}
                   >
-                    Step next evidence page
+                    Next quotes
                   </Button>
-                </>
+                )}
+              </Actions>
+              {page.isFetching && <Status>Reading recorded data...</Status>}
+              {page.isError && (
+                <Failure>
+                  The recorded data could not be shown. Choose a time inside the recording.
+                </Failure>
               )}
-            </>
-          )}
-        </>
-      )}
-    </Panel>
+              {current && (
+                <DataTable
+                  label="Recorded quotes"
+                  empty="Nothing more was recorded by this time."
+                  rows={current.items}
+                  rowKey={(item) => item.sequence}
+                  columns={[
+                    {
+                      header: 'Received (IST)',
+                      cell: (item) => <When at={item.available_at} seconds />,
+                    },
+                    {
+                      header: 'Exchange time (IST)',
+                      cell: (item) => <When at={item.source_time} seconds />,
+                    },
+                    { header: 'Record', cell: (item) => codeLabel(item.kind ?? 'QUOTE') },
+                    {
+                      header: 'Instrument',
+                      cell: (item) =>
+                        isQuote(item)
+                          ? (symbols.get(item.payload.token) ?? `Token ${item.payload.token}`)
+                          : 'Not applicable',
+                    },
+                    {
+                      header: 'Bid (₹)',
+                      numeric: true,
+                      cell: (item) =>
+                        isQuote(item) ? amount(item.payload.bid, 'No bid') : 'Not applicable',
+                    },
+                    {
+                      header: 'Ask (₹)',
+                      numeric: true,
+                      cell: (item) =>
+                        isQuote(item) ? amount(item.payload.ask, 'No ask') : 'Not applicable',
+                    },
+                  ]}
+                />
+              )}
+            </Subsection>
+          </>
+        )}
+      </Section>
+    </>
   )
 }

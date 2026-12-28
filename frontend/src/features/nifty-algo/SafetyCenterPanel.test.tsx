@@ -53,9 +53,9 @@ it('keeps the durable hold visible after acknowledgement and never offers resume
   renderPanel()
   fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge incident 7' }))
   await waitFor(() => expect(api.acknowledge.mock.calls[0]?.[0]).toEqual({ id: 7, revision: 3 }))
-  expect(await screen.findByText('ACKNOWLEDGED')).toBeInTheDocument()
+  expect(await screen.findByText('Acknowledged')).toBeInTheDocument()
   expect(screen.getByText('New entries blocked')).toBeInTheDocument()
-  expect(screen.getByText(/Acknowledgement does not resolve/)).toBeInTheDocument()
+  expect(screen.getByText(/Acknowledging an incident does not resolve it/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /resume|resolve|live/i })).not.toBeInTheDocument()
 })
 
@@ -72,7 +72,7 @@ it('shows failed safety observations instead of claiming entries are safe', asyn
   api.read.mockRejectedValue(new Error('Safety observations unavailable'))
   renderPanel()
   expect(await screen.findByRole('alert')).toHaveTextContent('Safety observations unavailable')
-  expect(screen.queryByText('No incident entry hold')).not.toBeInTheDocument()
+  expect(screen.queryByText('Entries not blocked')).not.toBeInTheDocument()
 })
 
 it('explains why acknowledgement is disabled while saving', async () => {
@@ -86,9 +86,7 @@ it('explains why acknowledgement is disabled while saving', async () => {
   const button = await screen.findByRole('button', { name: 'Acknowledge incident 7' })
   fireEvent.click(button)
   try {
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'Saving acknowledgement. Incident controls are temporarily disabled.'
-    )
+    expect(await screen.findByRole('status')).toHaveTextContent('Saving acknowledgement...')
     expect(button).toBeDisabled()
     fireEvent.click(button)
     expect(api.acknowledge).toHaveBeenCalledTimes(1)
@@ -117,11 +115,11 @@ it('requires confirmation and both revisions to resolve without resuming', async
   fireEvent.click(await screen.findByRole('button', { name: 'Review resolution for incident 7' }))
   expect(api.resolve).not.toHaveBeenCalled()
   expect(await screen.findByRole('dialog')).toHaveTextContent('Trading stays paused')
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm resolution only' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Resolve incident' }))
   await waitFor(() =>
     expect(api.resolve.mock.calls[0]?.[0]).toEqual({ id: 7, revision: 4, state_revision: 12 })
   )
-  expect(await screen.findByText('RESOLVED')).toBeInTheDocument()
+  expect(await screen.findByText('Resolved')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /resume|start trading/i })).not.toBeInTheDocument()
 })
 
@@ -136,7 +134,7 @@ it('never offers recovery for Live or unknown safety conditions', async () => {
     ],
   })
   renderPanel()
-  expect(await screen.findByText('Incident 8: BROKER_AMBIGUITY')).toBeInTheDocument()
+  expect(await screen.findByText(/Incident 8\.$/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /resolution|resolve/i })).not.toBeInTheDocument()
 })
 
@@ -166,7 +164,7 @@ it('announces one resolution failure and keeps the confirmation open without res
   api.resolve.mockRejectedValue(new Error('Incident changed. Reload before resolving.'))
   renderPanel()
   fireEvent.click(await screen.findByRole('button', { name: 'Review resolution for incident 7' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm resolution only' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Resolve incident' }))
   await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1))
   expect(screen.getByRole('dialog')).toHaveTextContent('Incident changed.')
   expect(screen.queryByRole('button', { name: /resume|start trading/i })).not.toBeInTheDocument()

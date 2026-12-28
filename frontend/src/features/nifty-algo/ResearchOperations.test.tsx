@@ -16,7 +16,7 @@ const recording = {
   count: 10,
   status: 'SEALED',
   content_sha256: 'hash-1',
-  configuration: { adx_min: 20 },
+  configuration: { adx_min: 25 },
 }
 
 function mount() {
@@ -38,11 +38,11 @@ beforeEach(() => {
 it('archives and restores only through explicit named actions', async () => {
   api.retention.mockResolvedValue({})
   mount()
-  fireEvent.click(await screen.findByRole('button', { name: 'Archive sealed recording rec-1' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Archive Recording rec-1' }))
   await waitFor(() => expect(api.retention).toHaveBeenCalledWith('rec-1', 'archive'))
-  fireEvent.click(await screen.findByRole('button', { name: 'Restore recording old-1' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore Recording old-1' }))
   await waitFor(() => expect(api.retention).toHaveBeenCalledWith('old-1', 'restore'))
-  expect(screen.getByRole('link', { name: 'Download verified archive old-1' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Download Recording old-1' })).toHaveAttribute(
     'href',
     '/api/nifty-algo/research/recordings/old-1/archive'
   )
@@ -51,25 +51,27 @@ it('archives and restores only through explicit named actions', async () => {
 it('blocks retention actions when the catalogue cannot be read', async () => {
   api.read.mockRejectedValue(new Error('down'))
   mount()
-  expect(await screen.findByRole('alert')).toHaveTextContent('Recording catalogue unavailable')
-  expect(screen.queryByRole('button', { name: /Archive sealed recording/ })).not.toBeInTheDocument()
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The list of recordings is unavailable'
+  )
+  expect(screen.queryByRole('button', { name: /^Archive/ })).not.toBeInTheDocument()
 })
 
 it('requires approval and valid chronological splits before defining a comparison', async () => {
   api.define.mockResolvedValue({})
   mount()
-  fireEvent.click(await screen.findByLabelText(/Recording rec-1/))
-  const define = screen.getByRole('button', { name: 'Define pinned comparison' })
+  fireEvent.click(await screen.findByLabelText('Recording rec-1, 10 observations'))
+  const define = screen.getByRole('button', { name: 'Save comparison' })
   expect(define).toBeDisabled()
-  fireEvent.change(screen.getByLabelText('Training end (UTC)'), {
+  fireEvent.change(screen.getByLabelText('Training end (IST)'), {
     target: { value: '2026-11-10T00:00' },
   })
-  fireEvent.change(screen.getByLabelText('Validation end (UTC)'), {
+  fireEvent.change(screen.getByLabelText('Validation end (IST)'), {
     target: { value: '2026-11-05T00:00' },
   })
-  fireEvent.click(screen.getByLabelText(/I approve this research definition only/))
+  fireEvent.click(screen.getByLabelText(/I approve this for research only/))
   expect(define).toBeDisabled()
-  fireEvent.change(screen.getByLabelText('Validation end (UTC)'), {
+  fireEvent.change(screen.getByLabelText('Validation end (IST)'), {
     target: { value: '2026-11-15T00:00' },
   })
   expect(define).toBeEnabled()
@@ -78,24 +80,36 @@ it('requires approval and valid chronological splits before defining a compariso
     expect(api.define).toHaveBeenCalledWith(
       expect.objectContaining({
         sources: [{ id: 'rec-1', count: 10, content_sha256: 'hash-1' }],
-        train_end: '2026-11-10T00:00Z',
+        configuration: { adx_min: 25 },
+        train_end: '2026-11-09T18:30:00.000Z',
       })
     )
   )
 })
 
-it('refuses submission for overrides that are not a JSON object', async () => {
+it('sends an edited signal setting and refuses one outside its limits', async () => {
   mount()
-  fireEvent.click(await screen.findByLabelText(/Recording rec-1/))
-  fireEvent.change(screen.getByLabelText('Training end (UTC)'), {
+  fireEvent.click(await screen.findByLabelText('Recording rec-1, 10 observations'))
+  fireEvent.change(screen.getByLabelText('Training end (IST)'), {
     target: { value: '2026-11-10T00:00' },
   })
-  fireEvent.change(screen.getByLabelText('Validation end (UTC)'), {
+  fireEvent.change(screen.getByLabelText('Validation end (IST)'), {
     target: { value: '2026-11-15T00:00' },
   })
-  fireEvent.change(screen.getByLabelText(/Experimental research overrides/), {
-    target: { value: '[1]' },
-  })
-  fireEvent.click(screen.getByLabelText(/I approve this research definition only/))
-  expect(screen.getByRole('button', { name: 'Define pinned comparison' })).toBeDisabled()
+  const adx = screen.getByLabelText('Minimum ADX')
+  fireEvent.change(adx, { target: { value: '10' } })
+  fireEvent.click(screen.getByLabelText(/I approve this for research only/))
+  const save = screen.getByRole('button', { name: 'Save comparison' })
+  expect(save).toBeDisabled()
+  fireEvent.change(adx, { target: { value: '30' } })
+  // Every edit asks for approval again.
+  expect(save).toBeDisabled()
+  fireEvent.click(screen.getByLabelText(/I approve this for research only/))
+  expect(save).toBeEnabled()
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(api.define).toHaveBeenCalledWith(
+      expect.objectContaining({ configuration: { adx_min: 30 } })
+    )
+  )
 })

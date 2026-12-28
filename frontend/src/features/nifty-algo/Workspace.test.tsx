@@ -56,16 +56,16 @@ describe('NIFTY workspace', () => {
 
   it('shows backend paper state and unavailable observations without sample prices', async () => {
     renderPage()
-    expect(await screen.findAllByText('PAUSED')).toHaveLength(2)
-    expect(screen.getByText('PAPER_ONLY')).toBeInTheDocument()
-    expect(screen.getAllByText('No observations available.').length).toBeGreaterThan(0)
+    expect(await screen.findByText('Paused')).toBeInTheDocument()
+    expect(screen.queryByText(/PAPER_ONLY|PAUSED/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
     expect(screen.queryByText('26,250')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Start / resume paper strategy' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Start entries' })).toBeDisabled()
   })
 
   it('requires confirmation before submitting the persistent kill action', async () => {
     renderPage()
-    await screen.findAllByText('PAUSED')
+    await screen.findByText('Paused')
     fireEvent.click(screen.getByRole('button', { name: 'Kill switch', exact: true }))
     expect(api.control).not.toHaveBeenCalled()
     fireEvent.click(
@@ -97,7 +97,7 @@ describe('NIFTY workspace', () => {
     api.assess.mockResolvedValue({ status: 'success' })
     renderPage('signals')
     expect(api.assess).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Assess native history' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run assessment' }))
     await screen.findByText('Assessment recorded.')
     expect(api.assess).toHaveBeenCalledTimes(1)
   })
@@ -136,7 +136,7 @@ describe('NIFTY workspace', () => {
     )
     renderPage('signals')
     expect(await screen.findByText('Offline test contribution')).toBeInTheDocument()
-    expect(screen.getByText('0.13')).toBeInTheDocument()
+    expect(screen.getByText('13.0%')).toBeInTheDocument()
     expect(screen.getByText(/not a calibrated win probability/)).toBeInTheDocument()
   })
 
@@ -147,7 +147,7 @@ describe('NIFTY workspace', () => {
         : []
     )
     renderPage()
-    const start = await screen.findByRole('button', { name: 'Start / resume paper strategy' })
+    const start = await screen.findByRole('button', { name: 'Start entries' })
     await waitFor(() => expect(start).toBeEnabled())
     fireEvent.click(start)
     await waitFor(() =>

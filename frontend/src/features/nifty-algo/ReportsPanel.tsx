@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { MailWarning } from 'lucide-react'
+import { Download, MailWarning } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   type NiftyReport,
@@ -12,16 +12,12 @@ import {
   reportPdfUrl,
   resendReport,
 } from './api'
-import { describeError, type NiftyApiError } from './errors'
-import { Code, Panel, text } from './parts'
+import { describeError } from './errors'
+import { calendarDate, calendarMonth } from './format'
+import { codeLabel } from './labels'
+import { DataTable, Failure, Loading, Section, Status, StatusBadge, When } from './parts'
 
 const reportsKey = [...niftyKeys.all, 'reports'] as const
-
-const KIND_LABELS: Record<string, string> = {
-  DAILY: 'Daily',
-  MILESTONE: 'Milestone',
-  MONTH_END: 'Month-end',
-}
 
 /** FAILED and SKIPPED_NO_SMTP can be queued again; the server re-checks with compare-and-set. */
 function resendable(row: NiftyReport) {
@@ -31,10 +27,24 @@ function resendable(row: NiftyReport) {
   )
 }
 
-function kindLabel(row: NiftyReport) {
-  const label = KIND_LABELS[row.kind] ?? row.kind
-  return row.variant === 'ZERO_TRADE' ? `${label} (zero-trade)` : label
+/** The day or month a report covers. A milestone's key is its month, then what was reached. */
+function periodLabel({ kind, period_key }: NiftyReport) {
+  return kind === 'DAILY' ? calendarDate(period_key) : calendarMonth(period_key.slice(0, 7))
 }
+
+function kindLabel({ kind, variant, period_key }: NiftyReport) {
+  if (kind === 'MILESTONE')
+    return period_key.endsWith('LOSS_LOCK')
+      ? 'Monthly loss limit reached'
+      : 'Monthly profit target reached'
+  if (kind === 'MONTH_END') return 'Month-end'
+  return variant === 'ZERO_TRADE' ? 'Daily, no trades' : 'Daily'
+}
+
+const reportName = (row: NiftyReport) =>
+  `${periodLabel(row)} ${kindLabel(row).toLowerCase()} report`
+
+const isSmtpOff = (code: string) => code === 'SMTP_NOT_CONFIGURED'
 
 export function ReportsPanel() {
   const queryClient = useQueryClient()
@@ -43,126 +53,155 @@ export function ReportsPanel() {
     queryFn: () => readNifty<ReportList>('reports'),
     refetchInterval: 30_000,
   })
-  const [failure, setFailure] = useState<NiftyApiError | null>(null)
   const [notice, setNotice] = useState('')
   const resend = useMutation({
     mutationFn: resendReport,
-    onMutate: () => {
-      setFailure(null)
-      setNotice('')
-    },
+    onMutate: () => setNotice(''),
     onSuccess: (row) => {
-      setNotice(`Report ${row.period_key} queued for delivery.`)
+      setNotice(`The ${reportName(row)} is queued for email.`)
       queryClient.invalidateQueries({ queryKey: reportsKey })
     },
-    onError: (error) => {
-      setFailure(describeError(error))
-      queryClient.invalidateQueries({ queryKey: reportsKey })
-    },
+    onError: () => queryClient.invalidateQueries({ queryKey: reportsKey }),
   })
   const data = query.data
   const rows = Array.isArray(data?.reports) ? data.reports : []
   return (
-    <Panel title="Reports">
-      <p className="nifty-muted">
-        Daily, milestone and month-end PDF reports of the paper system. Mirror P&amp;L in reports is
-        non-additive. Reports never place orders.
-      </p>
+    <Section
+      title="Reports"
+      description="PDF reports of the sandbox account, made after each trading day, when a monthly limit is reached and at month end."
+    >
       {data?.smtp_configured === false && (
-        <div className="nifty-banner nifty-banner-info">
-          <MailWarning size={16} aria-hidden />
-          <p>
-            SMTP is not configured, so email delivery is skipped (SKIPPED_NO_SMTP). Reports are
-            still generated and can be downloaded here. Configure SMTP in{' '}
-            <Link to="/profile">account settings</Link>, then resend.
-          </p>
-        </div>
+        <Alert>
+          <MailWarning className="h-4 w-4" aria-hidden />
+          <AlertDescription>
+            <p>
+              Email is not set up, so reports are not sent. You can still download them here. Add
+              your mail server in{' '}
+              <Link to="/profile" className="underline underline-offset-4">
+                Profile
+              </Link>
+              , then send them again.
+            </p>
+          </AlertDescription>
+        </Alert>
       )}
+      {resend.error && (
+        <Failure>The report was not queued. {describeError(resend.error).message}</Failure>
+      )}
+      {notice && <Status>{notice}</Status>}
       {query.isPending ? (
-        <output>Loading reports…</output>
+        <Loading label="Loading reports" />
       ) : query.error ? (
-        <p role="alert">{query.error.message}</p>
-      ) : !rows.length ? (
-        <p className="nifty-empty">No reports generated yet.</p>
+        <Failure error={query.error} onRetry={() => query.refetch()} />
       ) : (
-        <div className="nifty-table-scroll">
-          <table aria-label="Generated reports">
-            <thead>
-              <tr>
-                <th>Kind</th>
-                <th>Period</th>
-                <th>Generation</th>
-                <th>Delivery</th>
-                <th>Attempts</th>
-                <th>Next attempt / sent</th>
-                <th>Notes</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.id}>
-                  <td>{kindLabel(row)}</td>
-                  <td>{row.period_key}</td>
-                  <td>
-                    {row.generation_status}
-                    {row.generation_error_type ? ` (${row.generation_error_type})` : ''}
-                  </td>
-                  <td>
-                    <Badge
-                      variant={
-                        row.delivery_status === 'SENT'
-                          ? 'secondary'
-                          : row.delivery_status === 'FAILED'
-                            ? 'destructive'
-                            : 'outline'
-                      }
-                    >
-                      {row.delivery_status}
-                    </Badge>
-                    {row.last_error_type ? ` ${row.last_error_type}` : ''}
-                  </td>
-                  <td>
-                    {row.attempts} / {data?.max_attempts ?? '—'}
-                  </td>
-                  <td>{text(row.sent_at ?? row.next_attempt_at, '')}</td>
-                  <td>
-                    {(row.summary?.zero_trade_reasons ?? []).map((code) => (
-                      <Code key={code} code={code} />
-                    ))}
-                  </td>
-                  <td>
-                    <div className="nifty-controls">
-                      {row.generation_status === 'GENERATED' && row.filename && (
-                        <a href={reportPdfUrl(row.id)} download={row.filename}>
-                          Download {row.filename}
-                        </a>
-                      )}
-                      {resendable(row) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={resend.isPending}
-                          onClick={() => resend.mutate(row.id)}
-                        >
-                          Resend {row.period_key}
-                        </Button>
-                      )}
+        <DataTable
+          label="Generated reports"
+          empty="No reports generated yet."
+          rows={rows}
+          rowKey={(row) => row.id}
+          columns={[
+            {
+              header: 'Report',
+              cell: (row) => (
+                <div>
+                  <div className="font-medium">{periodLabel(row)}</div>
+                  <div className="text-xs text-muted-foreground">{kindLabel(row)}</div>
+                </div>
+              ),
+            },
+            {
+              header: 'Made (IST)',
+              cell: (row) =>
+                row.generation_status === 'FAILED' ? (
+                  <StatusBadge status="FAILED" />
+                ) : (
+                  <When at={row.generated_at} missing="Pending" />
+                ),
+            },
+            {
+              header: 'Email',
+              wrap: true,
+              cell: (row) => (
+                <div className="space-y-1">
+                  <StatusBadge
+                    status={row.delivery_status}
+                    tone={row.delivery_status === 'SENT' ? 'secondary' : undefined}
+                  />
+                  {row.last_error_type && !isSmtpOff(row.last_error_type) && (
+                    <div className="text-xs text-muted-foreground">
+                      {codeLabel(row.last_error_type)}
                     </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              header: 'Attempts',
+              numeric: true,
+              cell: (row) =>
+                data?.max_attempts
+                  ? `${row.attempts} / ${data.max_attempts}`
+                  : String(row.attempts),
+            },
+            {
+              header: 'Sent or next attempt (IST)',
+              cell: (row) =>
+                row.sent_at ? (
+                  <When at={row.sent_at} />
+                ) : (
+                  <When at={row.next_attempt_at} missing="None planned" />
+                ),
+            },
+            {
+              header: 'Why there were no trades',
+              wrap: true,
+              cell: (row) => {
+                const reasons = row.summary?.zero_trade_reasons ?? []
+                return reasons.length ? (
+                  <ul className="space-y-1">
+                    {reasons.map((code) => (
+                      <li key={code}>{codeLabel(code)}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  ''
+                )
+              },
+            },
+            {
+              header: 'Actions',
+              hideHeader: true,
+              cell: (row) => (
+                <div className="flex items-center justify-end gap-2">
+                  {resendable(row) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Resend the ${reportName(row)}`}
+                      disabled={resend.isPending}
+                      onClick={() => resend.mutate(row.id)}
+                    >
+                      Resend
+                    </Button>
+                  )}
+                  {row.generation_status === 'GENERATED' && row.filename && (
+                    <Button size="sm" variant="outline" asChild>
+                      <a
+                        href={reportPdfUrl(row.id)}
+                        download={row.filename}
+                        aria-label={`Download the ${reportName(row)}`}
+                      >
+                        <Download className="h-4 w-4" aria-hidden />
+                        PDF
+                      </a>
+                    </Button>
+                  )}
+                </div>
+              ),
+            },
+          ]}
+        />
       )}
-      {failure && (
-        <p role="alert" className="nifty-refusal">
-          Resend refused: {failure.message}
-          {failure.code ? ` (${failure.code})` : ''}
-        </p>
-      )}
-      {notice && <output>{notice}</output>}
-    </Panel>
+    </Section>
   )
 }

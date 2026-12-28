@@ -8,6 +8,18 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: screens and reports redrawn
+
+- **NIFTY Algo now matches the rest of OpenAlgo.** It uses the shared cards, tables
+  and tabs in light and dark, and works on a phone. Codes, ids and raw data are
+  replaced by plain sentences, and a missing value is never shown as zero.
+- **The PDF reports and their email are redrawn**, with headline figures, totals,
+  repeated table headers and page numbers. Reports already made keep their layout.
+- **Two inputs changed units.** Fractions in Settings are entered as percentages, and
+  research times are entered in IST instead of UTC. What is stored is unchanged.
+- No trading rule, calculation, API or database table changed. Details:
+  [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: strategy 3.4.0
 
 - **New entry rules, still paper only.** The put-call ratio is now read once an
@@ -15,6 +27,9 @@ fix, live in [docs/releases](releases/).
   blocked every entry. A ratio from 1.0 to below 1.5 no longer blocks either
   side. Entries now also need the MACD line on the right side of zero, a close
   beyond the previous candle, and above-average 5-minute futures volume.
+- **Fixed: no hourly put-call ratio, so no entries.** An expiry in which some
+  strikes list only a call or only a put, which is normal, had every reading
+  refused. Those strikes now count in the totals. Restart OpenAlgo to apply it.
 - **The rules are not verified from the video.** They come from a secondary
   summary of it, not from the footage. Treat them as research.
 - **On upgrade**, a saved 3.3.0 configuration moves to 3.4.0 once no position is

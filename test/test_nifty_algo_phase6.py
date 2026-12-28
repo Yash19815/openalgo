@@ -262,7 +262,7 @@ def test_daily_report_generated_after_close_with_trades(store):
     assert row["summary"]["trades"] == 1
     assert Decimal(row["summary"]["realized_net"]) == Decimal("420.50")
     text = pdf_text(store, row)
-    assert "Primary trades" in text and "NIFTY19NOV2622000CE" in text
+    assert "Closed trades" in text and "NIFTY19NOV2622000CE" in text
     assert "non-additive" in text and "No orders were placed" in text
     assert not list(path.parent.glob(".report-*.tmp"))
 
@@ -277,8 +277,8 @@ def test_zero_trade_daily_report_states_why(store):
     assert row["variant"] == "ZERO_TRADE"
     assert row["summary"]["zero_trade_reasons"] == ["COOLDOWN_ACTIVE"]
     text = pdf_text(store, row)
-    assert "zero-trade session" in text and "Why no primary trade" in text
-    assert "COOLDOWN_ACTIVE" in text
+    assert "(no trades)" in text and "Why there were no trades" in text
+    assert "Loss cooldown active for this session" in text and "COOLDOWN_ACTIVE" not in text
 
 
 def test_zero_trade_without_assessments_or_signals(tmp_path):
@@ -453,7 +453,9 @@ def test_milestone_report_on_monthly_loss_lock(store):
     assert Decimal(row["summary"]["realized_net"]) == Decimal("-2100")
     month = next(m for m in store.report_months(USER) if m["month"] == "2026-11")
     assert month["milestone_report_ids"] == [row["id"]]
-    assert "MONTHLY_LOSS_LOCK" in pdf_text(store, row)
+    text = pdf_text(store, row)
+    assert "NIFTY monthly loss limit reached, Nov 2026" in text and "MONTHLY_LOSS" not in text
+    assert "-2,100.00" in text
     service(store, Clock(now), send=ok_send()).tick(now + timedelta(minutes=1))
     assert next(m for m in store.report_months(USER) if m["month"] == "2026-11")[
         "milestone_report_ids"
@@ -491,8 +493,8 @@ def test_month_end_after_last_eligible_session_with_month_end_holiday(store):
     # 21 weekdays in November 2026 less the approved holiday on the 30th.
     assert row["summary"]["sessions"] == 20 and row["summary"]["trades"] == 1
     text = pdf_text(store, row)
-    assert "month-end report 2026-11" in text and "2026-11-27" in text
-    assert "2026-11-30" not in text
+    assert "month-end report, Nov 2026" in text and "27 Nov 2026" in text
+    assert "30 Nov 2026" not in text
 
 
 def test_month_end_waits_for_the_real_last_session_without_a_holiday(tmp_path):
@@ -579,7 +581,7 @@ def test_send_with_pdf_attachment_through_smtplib(store, monkeypatch):
     assert len(body) == row["size_bytes"]
     assert sha256(body).hexdigest() == row["sha256"]
     text = next(p for p in message.walk() if p.get_content_type() == "text/plain")
-    assert "2026-11-19" in text.get_payload(decode=True).decode()
+    assert "Daily report, 19 Nov 2026" in text.get_payload(decode=True).decode()
 
 
 def test_attachment_size_limit_is_enforced_before_connecting(monkeypatch):

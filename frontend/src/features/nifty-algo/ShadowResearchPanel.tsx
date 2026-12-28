@@ -1,21 +1,35 @@
 import { useQuery } from '@tanstack/react-query'
-import { Badge } from '@/components/ui/badge'
-import { niftyKeys, type Opportunity, readNifty, type ShadowStatus } from './api'
-import { Code, Facts, Panel, text } from './parts'
+import {
+  niftyKeys,
+  type Opportunity,
+  readNifty,
+  type ShadowPosition,
+  type ShadowStatus,
+} from './api'
+import { amount, dateTime, quantity } from './format'
+import { statusLabel } from './labels'
+import {
+  DataTable,
+  DetailList,
+  Empty,
+  Failure,
+  Loading,
+  Pnl,
+  Section,
+  Subsection,
+  When,
+} from './parts'
 
-function kindLabel(kind: string) {
-  if (kind === 'MIRROR') return 'Mirror of primary entry'
-  if (kind === 'INDEPENDENT') return 'Independent shadow'
-  return kind
+const KINDS: Record<string, string> = {
+  MIRROR: 'Mirror of sandbox trade',
+  INDEPENDENT: 'Independent shadow',
 }
+const kindLabel = (kind: string) => KINDS[kind] ?? statusLabel(kind)
 
-function NonAdditive() {
-  return (
-    <Badge variant="outline" className="nifty-nonadditive">
-      non-additive
-    </Badge>
-  )
-}
+/** A mirror repeats a sandbox trade, so its result never joins a total. */
+const NonAdditive = () => (
+  <span className="block text-xs text-muted-foreground">Not added to totals</span>
+)
 
 export function ShadowPanel() {
   const query = useQuery({
@@ -23,106 +37,104 @@ export function ShadowPanel() {
     queryFn: () => readNifty<ShadowStatus>('shadow'),
     refetchInterval: 15_000,
   })
-  const data = query.data
-  const active = data?.active ?? null
-  const closed = (data?.positions ?? []).filter((row) => !row.active).slice(0, 10)
+  const ledger = query.data?.ledger
+  const active = query.data?.active ?? null
+  const closed = (query.data?.positions ?? []).filter((row) => !row.active).slice(0, 10)
   return (
-    <Panel title="Hypothetical shadow positions">
-      <p className="nifty-muted">
-        Shadows are hypothetical and never place orders. Mirror P&amp;L duplicates the primary paper
-        trade and is never added to totals.
-      </p>
+    <Section
+      title="Shadow positions"
+      description="Hypothetical positions that never place orders. A mirror follows a sandbox trade and is never added to totals."
+    >
       {query.isPending ? (
-        <output>Loading shadow state…</output>
+        <Loading label="Loading shadow positions" />
       ) : query.error ? (
-        <p role="alert">{query.error.message}</p>
-      ) : !data ? (
-        <p className="nifty-empty">Shadow state unavailable.</p>
+        <Failure error={query.error} onRetry={() => query.refetch()} />
+      ) : !ledger ? (
+        <Empty>Shadow positions are not available yet.</Empty>
       ) : (
         <>
-          <h3 className="nifty-subhead">Active shadow</h3>
-          {active ? (
-            <Facts
+          <Subsection title="Open shadow">
+            {active ? (
+              <DetailList
+                rows={[
+                  ['Type', kindLabel(active.kind)],
+                  ['Contract', active.symbol],
+                  ['Quantity', quantity(active.quantity)],
+                  ['Entry (₹)', amount(active.entry_price)],
+                  ['Stop (₹)', amount(active.protection?.stop_price)],
+                  ['Target (₹)', amount(active.protection?.target_price)],
+                  [
+                    'Estimated net P&L (₹)',
+                    <div key="net">
+                      <Pnl
+                        value={active.protection?.estimated_net}
+                        missing="Waiting for the first bid"
+                      />
+                      {active.kind === 'MIRROR' && <NonAdditive />}
+                    </div>,
+                  ],
+                  ['Profit lock', active.protection?.profit_lock_active ? 'On' : 'Not started'],
+                  ['Opened (IST)', dateTime(active.opened_at)],
+                ]}
+              />
+            ) : (
+              <Empty>No open shadow position.</Empty>
+            )}
+          </Subsection>
+          <Subsection title="Hypothetical account">
+            <DetailList
               rows={[
+                ['Starting capital (₹)', amount(ledger.capital)],
+                ['Independent realized P&L (₹)', <Pnl key="net" value={ledger.realized_net} />],
+                ['Hypothetical account value (₹)', amount(ledger.equity)],
                 [
-                  'Type',
-                  <>
-                    {kindLabel(active.kind)} {active.kind === 'MIRROR' && <NonAdditive />}
-                  </>,
+                  'Mirror P&L (₹)',
+                  <div key="mirror">
+                    <Pnl value={ledger.mirror_realized_net} />
+                    <NonAdditive />
+                  </div>,
                 ],
-                ['Contract', `${active.symbol} x ${active.quantity}`],
-                ['Entry price', text(active.entry_price)],
-                ['Stop price', text(active.protection?.stop_price)],
-                ['Target price', text(active.protection?.target_price)],
-                [
-                  'Current hypothetical P&L (Rs, est. net)',
-                  text(active.protection?.estimated_net, 'Awaiting first bid'),
-                ],
-                ['Profit lock', active.protection?.profit_lock_active ? 'Active' : 'Inactive'],
-                ['Opened', text(active.opened_at)],
               ]}
             />
-          ) : (
-            <p className="nifty-empty">No active shadow.</p>
-          )}
-          <h3 className="nifty-subhead">Hypothetical ledger</h3>
-          <Facts
-            rows={[
-              ['Basis', text(data.ledger.basis)],
-              ['Capital (Rs)', text(data.ledger.capital)],
-              ['Independent realized net (Rs)', text(data.ledger.realized_net)],
-              ['Hypothetical equity (Rs)', text(data.ledger.equity)],
-              [
-                'Mirror P&L (Rs)',
-                <>
-                  {text(data.ledger.mirror_realized_net)} <NonAdditive />
-                </>,
-              ],
-            ]}
-          />
-          <h3 className="nifty-subhead">Recent closed shadows</h3>
-          {closed.length ? (
-            <div className="nifty-table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Type</th>
-                    <th>Contract</th>
-                    <th>Entry</th>
-                    <th>Exit</th>
-                    <th>Net (Rs)</th>
-                    <th>Exit reason</th>
-                    <th>Status</th>
-                    <th>Closed</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {closed.map((row) => (
-                    <tr key={row.id}>
-                      <td>
-                        {kindLabel(row.kind)}{' '}
-                        {!row.additive && row.kind === 'MIRROR' && <NonAdditive />}
-                      </td>
-                      <td>
-                        {row.symbol} x {row.quantity}
-                      </td>
-                      <td>{text(row.entry_price)}</td>
-                      <td>{text(row.exit_price)}</td>
-                      <td>{text(row.net)}</td>
-                      <td>{text(row.exit_reason, '')}</td>
-                      <td>{row.status}</td>
-                      <td>{text(row.closed_at, '')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="nifty-empty">No closed shadows yet.</p>
-          )}
+          </Subsection>
+          <Subsection title="Recently closed shadows">
+            <DataTable<ShadowPosition>
+              label="Recently closed shadows"
+              empty="No closed shadow positions yet."
+              rows={closed}
+              rowKey={(row) => row.id}
+              columns={[
+                { header: 'Closed (IST)', cell: (row) => <When at={row.closed_at} /> },
+                { header: 'Type', cell: (row) => kindLabel(row.kind) },
+                { header: 'Contract', cell: (row) => row.symbol },
+                { header: 'Quantity', numeric: true, cell: (row) => quantity(row.quantity) },
+                { header: 'Entry (₹)', numeric: true, cell: (row) => amount(row.entry_price) },
+                { header: 'Exit (₹)', numeric: true, cell: (row) => amount(row.exit_price) },
+                {
+                  header: 'Net P&L (₹)',
+                  numeric: true,
+                  cell: (row) => (
+                    <>
+                      <Pnl value={row.net} />
+                      {!row.additive && row.kind === 'MIRROR' && (
+                        <span className="font-sans">
+                          <NonAdditive />
+                        </span>
+                      )}
+                    </>
+                  ),
+                },
+                {
+                  header: 'Exit reason',
+                  cell: (row) => statusLabel(row.exit_reason, 'Not recorded'),
+                },
+                { header: 'Status', cell: (row) => statusLabel(row.status) },
+              ]}
+            />
+          </Subsection>
         </>
       )}
-    </Panel>
+    </Section>
   )
 }
 
@@ -134,46 +146,43 @@ export function OpportunitiesPanel() {
   })
   const rows = Array.isArray(query.data) ? query.data.slice(0, 20) : []
   return (
-    <Panel title="Research opportunities">
-      <p className="nifty-muted">
-        Research-only observations of qualifying signals. They carry no order authority.
-      </p>
+    <Section
+      title="Signals followed for research"
+      description="What NIFTY did after each qualifying signal. These never place orders. Prices are index points."
+    >
       {query.isPending ? (
-        <output>Loading research opportunities…</output>
+        <Loading label="Loading followed signals" />
       ) : query.error ? (
-        <p role="alert">{query.error.message}</p>
-      ) : !rows.length ? (
-        <p className="nifty-empty">No research opportunities recorded.</p>
+        <Failure error={query.error} onRetry={() => query.refetch()} />
       ) : (
-        <div className="nifty-table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Candle end</th>
-                <th>Side</th>
-                <th>Reference</th>
-                <th>Max favorable</th>
-                <th>Max adverse</th>
-                <th>Status</th>
-                <th>Outcome</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.opportunity_id}>
-                  <td>{row.candle_end}</td>
-                  <td>{row.direction}</td>
-                  <td>{text(row.reference_price)}</td>
-                  <td>{text(row.max_favorable)}</td>
-                  <td>{text(row.max_adverse)}</td>
-                  <td>{row.status}</td>
-                  <td>{row.outcome ? <Code code={row.outcome} /> : 'Observing'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable<Opportunity>
+          label="Signals followed for research"
+          empty="No qualifying signal has been followed yet."
+          rows={rows}
+          rowKey={(row) => row.opportunity_id}
+          columns={[
+            { header: 'Signal candle (IST)', cell: (row) => <When at={row.candle_end} /> },
+            {
+              header: 'Side',
+              cell: (row) =>
+                row.direction === 'CE'
+                  ? 'Call (CE)'
+                  : row.direction === 'PE'
+                    ? 'Put (PE)'
+                    : statusLabel(row.direction),
+            },
+            {
+              header: 'Price at signal',
+              numeric: true,
+              cell: (row) => amount(row.reference_price),
+            },
+            { header: 'Best move', numeric: true, cell: (row) => amount(row.max_favorable) },
+            { header: 'Worst move', numeric: true, cell: (row) => amount(row.max_adverse) },
+            { header: 'Status', cell: (row) => statusLabel(row.status) },
+            { header: 'Outcome', cell: (row) => statusLabel(row.outcome, 'Still watching') },
+          ]}
+        />
       )}
-    </Panel>
+    </Section>
   )
 }

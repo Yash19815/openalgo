@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { ComparativeAnalytics } from './ComparativeAnalytics'
 import { ExecutionComparison } from './ExecutionComparison'
 import { ResearchOperations } from './ResearchOperations'
+import { choose } from './testing'
 
 const api = vi.hoisted(() => ({
   read: vi.fn(),
@@ -61,17 +62,17 @@ it('shows unavailable performance and exact coverage failures without zero retur
     },
   })
   view(<ExecutionComparison id="owned-experiment" />)
-  const table = await screen.findByRole('table', { name: 'A/B/C execution results' })
+  const table = await screen.findByRole('table', { name: 'Rule comparison results' })
   expect(within(table).getAllByText('Unavailable')).toHaveLength(3)
-  expect(within(table).getByText('HISTORICAL_PCR_MISSING')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Queue validated A/B/C replay' })).toBeDisabled()
+  expect(within(table).getByText('Recorded put-call ratio is missing')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Run comparison' })).toBeDisabled()
 })
 
 it('does not retry an uncertain replay queue write', async () => {
   api.read.mockResolvedValue(null)
   api.queue.mockRejectedValue(new Error('response lost'))
   view(<ExecutionComparison id="owned-experiment" />)
-  const queue = screen.getByRole('button', { name: 'Queue validated A/B/C replay' })
+  const queue = screen.getByRole('button', { name: 'Run comparison' })
   await waitFor(() => expect(queue).toBeEnabled())
   fireEvent.click(queue)
   expect(await screen.findByRole('alert')).toHaveTextContent('Request outcome unknown')
@@ -93,13 +94,15 @@ const comparison = () => ({
   replay_comparisons: [],
 })
 
-it('separates authoritative PAPER, unavailable Shadow and non-additive mirrors', async () => {
+it('separates sandbox, unavailable Shadow and non-additive mirrors', async () => {
   api.read.mockResolvedValue(comparison())
   view(<ComparativeAnalytics start="2026-11-19" end="2026-11-20" />)
-  const table = await screen.findByRole('table', { name: 'PAPER and Shadow results' })
+  const table = await screen.findByRole('table', { name: 'Sandbox and shadow results' })
   expect(within(table).getAllByText('Unavailable')).toHaveLength(5)
-  expect(screen.getByText('Mirror #7: 400; non-additive')).toBeInTheDocument()
-  fireEvent.change(screen.getByLabelText('Option type'), { target: { value: 'PE' } })
+  expect(
+    within(screen.getByRole('table', { name: 'Mirror trades' })).getByText('+400.00')
+  ).toBeInTheDocument()
+  await choose('Option type', 'Put (PE)')
   await waitFor(() =>
     expect(api.read).toHaveBeenLastCalledWith(
       'analytics/comparison?start=2026-11-19&end=2026-11-20&side=PE'
@@ -112,9 +115,7 @@ it('hides financial results and exports when comparative evidence fails', async 
   view(<ComparativeAnalytics start="" end="" />)
   expect(await screen.findByRole('alert')).toHaveTextContent('Comparison unavailable')
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Download comparative JSON' })
-  ).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Download data (JSON)' })).not.toBeInTheDocument()
 })
 
 const recording = {
@@ -134,19 +135,19 @@ it('requires explicit research approval and pins source identities for the defin
   catalogue()
   api.define.mockResolvedValue({ id: 'new-definition' })
   view(<ResearchOperations />)
-  const choice = await screen.findByLabelText('Recording recording-one: 4 observations')
+  const choice = await screen.findByLabelText('Recording recording-one, 4 observations')
   fireEvent.click(choice)
-  fireEvent.change(screen.getByLabelText('Training end (UTC)'), {
-    target: { value: '2026-11-20T00:00' },
+  fireEvent.change(screen.getByLabelText('Training end (IST)'), {
+    target: { value: '2026-11-20T05:30' },
   })
-  fireEvent.change(screen.getByLabelText('Validation end (UTC)'), {
-    target: { value: '2026-11-21T00:00' },
+  fireEvent.change(screen.getByLabelText('Validation end (IST)'), {
+    target: { value: '2026-11-21T05:30' },
   })
-  const define = screen.getByRole('button', { name: 'Define pinned comparison' })
+  const define = screen.getByRole('button', { name: 'Save comparison' })
   expect(define).toBeDisabled()
   fireEvent.click(
     screen.getByLabelText(
-      'I approve this research definition only; active trading settings remain unchanged.'
+      'I approve this for research only. The settings the strategy trades with stay the same.'
     )
   )
   expect(define).toBeEnabled()
@@ -155,8 +156,8 @@ it('requires explicit research approval and pins source identities for the defin
     expect(api.define).toHaveBeenCalledWith({
       sources: [{ id: recording.id, count: 4, content_sha256: 'source-hash' }],
       configuration: { adx_min: 25 },
-      train_end: '2026-11-20T00:00Z',
-      validation_end: '2026-11-21T00:00Z',
+      train_end: '2026-11-20T00:00:00.000Z',
+      validation_end: '2026-11-21T00:00:00.000Z',
     })
   )
 })
@@ -166,16 +167,18 @@ it('holds archive retries after an unknown outcome and failed catalogue refresh'
   api.retention.mockRejectedValue(new Error('response lost'))
   view(<ResearchOperations />)
   const archive = await screen.findByRole('button', {
-    name: 'Archive sealed recording recording-one',
+    name: 'Archive Recording recording-one',
   })
   fireEvent.click(archive)
-  expect(await screen.findByRole('alert')).toHaveTextContent('Retention outcome unavailable')
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The result of the last request is not known'
+  )
   expect(api.retention).toHaveBeenCalledTimes(1)
   expect(archive).toBeDisabled()
   api.read.mockRejectedValue(new Error('catalogue unavailable'))
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh research catalogues' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh recordings' }))
   expect(
-    await screen.findByText('Recording catalogue unavailable. Retention actions are blocked.')
+    await screen.findByText('The list of recordings is unavailable, so nothing can be archived.')
   ).toBeInTheDocument()
   expect(api.retention).toHaveBeenCalledTimes(1)
 })

@@ -10,6 +10,7 @@ from sqlalchemy import event, insert, select
 
 from database.nifty_algo_db import NiftyOrder, NiftyTrade
 from services.nifty_algo.config import StrategyConfig
+from services.nifty_algo.report_pdf import pnl
 from test.test_nifty_algo_paper_executor import NOW, USER, buy_intent, executor, running
 from test.test_nifty_algo_paper_executor import market_calendar as market_calendar
 from test.test_nifty_algo_safety_center import client as client
@@ -284,8 +285,10 @@ def test_analytics_pdf_requires_session_and_exports_authoritative_period_totals(
         document = PdfReader(buffer)
         report_text = "\n".join(page.extract_text() for page in document.pages)
     assert "205" in report_text
-    assert str(Decimal(trade["net"]) * 205) in report_text
+    assert pnl(Decimal(trade["net"]) * 205) in report_text
     assert "not mark-to-market" in report_text
-    assert "1 of 205" in report_text
-    assert "NO_PERSISTED_MARK_SERIES" in report_text
+    assert "Fills 1 to 1 of 205" in report_text
+    assert "Unrealized P&L of open positions" in report_text and "Unavailable" in report_text
+    assert "NO_PERSISTED_MARK_SERIES" not in report_text
+    assert "Page 1 of" in report_text
     assert client.get("/api/nifty-algo/analytics.pdf?start=invalid").status_code == 400

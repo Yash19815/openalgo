@@ -21,10 +21,35 @@ from the footage.
   than the average of the 20 before it. `volume_confirmation` switches it and
   `volume_lookback` sets its length.
 - Show the PCR, when it was taken, when the next one is due and, when there is
-  none, why and what to do, on the Dashboard and the Signal Monitor.
+  none, why and what to do, on the Overview and Signals sections.
+- NIFTY Algo now looks like the rest of OpenAlgo. It uses the shared cards, tables,
+  tabs and theme in light and dark; its own dark palette and side menu are gone.
+  The sections are Overview, Signals, Positions, Performance, Research, Reports,
+  Settings, Risk, Calendar and Setup, and old links still open the right one.
+- Codes, record ids, hashes and raw data are no longer shown. Every reason and
+  status is a sentence, amounts are grouped in lakh, profit and loss is signed, and
+  times are IST. Unavailable, not set, pending and invalid values are never shown
+  as zero. The exact profit or loss stays in its tooltip.
+- The PDF reports and their email are redrawn as one set: headline figures first,
+  right-aligned amounts, a total under the trades, table headers repeated on every
+  page and page numbers. Sums are worked out before rounding to the paisa.
+
+### Fix
+
+- Accept an expiry in which some strikes list only a CE or only a PE. Every
+  scheduled reading of such an expiry failed with `MASTER_UNIVERSE_INVALID`, so PCR
+  stayed unavailable and entries stayed blocked. PCR is still total put OI over
+  total call OI of every listed contract. The reading's log line now gives the
+  number of unpaired strikes. Strategies up to 3.3.0 still require pairs.
 
 ### Upgrade notes
 
+- The screens and reports show the same stored values as before. No calculation,
+  order rule, API or table changed. Reports already made keep their old layout.
+- Settings that are fractions are now entered as percentages: 8 for a stop loss that
+  is stored as 0.08. What is stored is unchanged.
+- Research times are entered in IST. They were entered in UTC before.
+- Report files show amounts to the paisa. The data download keeps full precision.
 - A saved 3.3.0 configuration moves to 3.4.0 once no position is open and no order
   is pending. The zero-line, candle and volume rules are switched on, every other
   setting is kept, and entries stay paused until you start them.

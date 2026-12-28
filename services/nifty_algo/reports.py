@@ -26,14 +26,28 @@ import tempfile
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
-from xml.sax.saxutils import escape
 
 from utils.logging import get_logger
 
 from .calendar import IST, nifty_session
+from .report_labels import code_label, reason_label
+from .report_pdf import (
+    Column,
+    bullets,
+    count,
+    day_text,
+    facts,
+    money,
+    month_text,
+    percent,
+    pnl,
+    render_pdf,
+    stats,
+    table,
+    time_text,
+)
 
 logger = get_logger(__name__)
 
@@ -170,6 +184,12 @@ LOCK_EVENTS = (
     "COOLDOWN_RECOMPUTED",
 )
 CONTROL_EVENTS = ("start", "pause", "stop", "kill-switch")
+CONTROL_LABELS = {
+    "start": "Entries started",
+    "pause": "Entries paused",
+    "stop": "Strategy stopped",
+    "kill-switch": "Kill switch used",
+}
 
 
 def zero_trade_reasons(inputs, end):
@@ -194,82 +214,139 @@ def zero_trade_reasons(inputs, end):
     return list(dict.fromkeys(reasons))
 
 
+COUNT_COLUMNS = (Column("Reason", 0.8), Column("Times", 0.2, True))
+
+
+def _reason_table(heading, codes, empty, note=None, most=None):
+    """Reasons by how often each was recorded, or one line when there were none."""
+    rows = [
+        [label, count(number)] for label, number in _counts(reason_label(code) for code in codes)
+    ][:most]
+    if not rows:
+        return facts(heading, [], empty)
+    return table(heading, COUNT_COLUMNS, rows, note)
+
+
+def _total_net(rows):
+    return sum((_amount(row["net"]) for row in rows), Decimal("0"))
+
+
 def _shadow_section(inputs):
     independent = [row for row in inputs["shadows"] if row["additive"]]
     mirrors = [row for row in inputs["shadows"] if not row["additive"]]
-    outcomes = _counts(row["outcome"] or row["status"] for row in inputs["opportunities"])
+    outcomes = _counts(
+        code_label(row["outcome"] or row["status"]) for row in inputs["opportunities"]
+    )
     rows = [
-        ["Independent shadows", str(len(independent))],
-        [
-            "Independent hypothetical net (Rs)",
-            str(sum((_amount(row["net"]) for row in independent), Decimal("0"))),
-        ],
-        ["Mirror shadows", str(len(mirrors))],
-        [
-            "Mirror net (Rs, non-additive)",
-            str(sum((_amount(row["net"]) for row in mirrors), Decimal("0"))),
-        ],
-        ["Research opportunities", str(len(inputs["opportunities"]))],
+        ["Independent shadow trades", count(len(independent))],
+        ["Independent hypothetical net P&L (Rs)", pnl(_total_net(independent))],
+        ["Mirror trades", count(len(mirrors))],
+        ["Mirror net P&L, not added to totals (Rs)", pnl(_total_net(mirrors))],
+        ["Signals followed for research", count(len(inputs["opportunities"]))],
     ]
-    rows.extend([f"Outcome {code}", str(count)] for code, count in outcomes)
-    return (
+    rows.extend([f"Outcome: {label}", count(number)] for label, number in outcomes)
+    return facts(
         "Shadow and research (hypothetical)",
         rows,
-        "Mirror P&L duplicates the primary paper trade and is never added to totals.",
+        "A mirror repeats a sandbox trade, so its result is non-additive: it is never added to "
+        "totals.",
     )
 
 
-def _decision_section(inputs):
+def _decision_sections(inputs):
     decisions = inputs["decisions"]
+    eligible = [item for item in decisions if item["eligible"]]
     rows = [
-        ["Assessments", str(len(decisions))],
-        ["Eligible", str(sum(1 for item in decisions if item["eligible"]))],
+        ["Signal checks", count(len(decisions))],
+        ["Passed every check", count(len(eligible))],
+        ["Passed for a call (CE)", count(sum(1 for item in eligible if item["side"] == "CE"))],
+        ["Passed for a put (PE)", count(sum(1 for item in eligible if item["side"] == "PE"))],
     ]
-    for side in ("CE", "PE"):
-        rows.append(
-            [
-                f"Eligible {side}",
-                str(sum(1 for i in decisions if i["eligible"] and i["side"] == side)),
-            ]
+    sections = [facts("Signal checks", rows)]
+    reasons = [code for item in decisions for code in item["reasons"]]
+    if reasons:
+        sections.append(
+            _reason_table(
+                "Most common reasons a signal did not pass",
+                reasons,
+                "",
+                "Up to ten. One check can have several reasons.",
+                most=10,
+            )
         )
-    reasons = _counts(code for item in decisions for code in item["reasons"])[:10]
-    rows.extend([f"Reason {code}", str(count)] for code, count in reasons)
-    return "Signal decisions", rows, None
+    return sections
 
 
-def _trade_rows(trades):
-    rows = [["Closed (UTC)", "Contract", "Qty", "Entry", "Exit", "Fees", "Net", "Reason"]]
-    rows.extend(
+TRADE_COLUMNS = (
+    Column("Closed (IST)", 0.165),
+    Column("Contract", 0.21),
+    Column("Qty", 0.07, True),
+    Column("Entry", 0.075, True),
+    Column("Exit", 0.075, True),
+    Column("Charges", 0.085, True),
+    Column("Net P&L", 0.13, True),
+    Column("Exit reason", 0.2),
+)
+
+
+def trade_table(heading, trades, note=None, total=True):
+    """Closed trades, one row each, with the charges and net P&L added up."""
+    rows = [
         [
-            item["closed_at"][:16].replace("T", " "),
+            time_text(item["closed_at"]),
             item["symbol"],
-            str(item["quantity"]),
-            item["entry_price"],
-            item["exit_price"],
-            item["fees"],
-            item["net"],
-            item["reason"],
+            count(item["quantity"]),
+            money(item["entry_price"]),
+            money(item["exit_price"]),
+            money(item["fees"]),
+            pnl(item["net"]),
+            code_label(item["reason"]),
         ]
         for item in trades
+    ]
+    total = total and len(rows) > 1
+    if total:
+        charges = sum((_amount(item["fees"]) for item in trades), Decimal("0"))
+        rows.append(["Total", "", "", "", "", money(charges), pnl(_total_net(trades)), ""])
+    return table(heading, TRADE_COLUMNS, rows, note, total)
+
+
+def _trade_stats(totals):
+    trades = totals["trades"]
+    return stats(
+        [
+            ["Net P&L (Rs)", pnl(totals["realized_net"])],
+            ["Closed trades", count(trades)],
+            ["Win rate", percent(totals["wins"] / trades) if trades else "No trades"],
+            ["Charges (Rs)", money(totals["fees"])],
+        ]
     )
-    return rows
 
 
-def _lock_rows(inputs):
-    rows = [[f"Cooldown {code}", "active"] for code in inputs["cooldown_reasons"]]
+def _lock_section(inputs):
     month = inputs["month"] or {}
-    rows.append(["Monthly loss lock", month.get("loss_locked_at") or "not set"])
-    rows.append(["Monthly profit lock", month.get("profit_locked_at") or "not set"])
+    rows = [["Entry lock in force", code_label(code)] for code in inputs["cooldown_reasons"]]
+    rows.append(
+        ["Monthly loss lock since (IST)", time_text(month.get("loss_locked_at"), "Not set")]
+    )
+    rows.append(
+        ["Monthly profit lock since (IST)", time_text(month.get("profit_locked_at"), "Not set")]
+    )
     for event in inputs["events"]:
         if event["kind"] in LOCK_EVENTS:
             payload = event["payload"]
-            detail = payload.get("month") or payload.get("loss_session") or ""
+            if payload.get("month"):
+                detail = month_text(payload["month"])
+            elif payload.get("loss_session"):
+                detail = f"Losing session {day_text(payload['loss_session'])}"
+            else:
+                detail = "Recorded"
             if payload.get("cooldown_session"):
-                detail = f"{detail} -> {payload['cooldown_session']}"
-            rows.append([event["kind"], str(detail)])
+                detail = f"{detail}, no entries on {day_text(payload['cooldown_session'])}"
+            rows.append([code_label(event["kind"]), detail])
     controls = _counts(e["kind"] for e in inputs["events"] if e["kind"] in CONTROL_EVENTS)
-    rows.extend([f"Control {kind}", str(count)] for kind, count in controls)
-    return rows
+    rows.extend([f"{CONTROL_LABELS[kind]}, times", count(number)] for kind, number in controls)
+    return facts("Entry locks and controls", rows)
 
 
 def daily_content(store, user_id, period_key):
@@ -281,32 +358,27 @@ def daily_content(store, user_id, period_key):
     zero = not inputs["trades"] and not entries
     reasons = zero_trade_reasons(inputs, end) if zero else []
     sections = [
-        (
+        _trade_stats(totals),
+        facts(
             "Session summary",
             [
-                ["Session (IST)", period_key],
-                ["Primary entries filled", str(entries)],
-                ["Closed trades", str(totals["trades"])],
-                ["Fees (Rs)", totals["fees"]],
-                ["Realized net (Rs)", totals["realized_net"]],
+                ["Trading session", day_text(day)],
+                ["Entries filled", count(entries)],
+                ["Gross P&L (Rs)", pnl(totals["gross"])],
+                ["Charges (Rs)", money(totals["fees"])],
+                ["Realized net P&L (Rs)", pnl(totals["realized_net"])],
             ],
-            None,
-        )
+        ),
     ]
     if zero:
-        sections.append(("Why no primary trade", [[code, "reason"] for code in reasons], None))
+        sections.append(bullets("Why there were no trades", map(code_label, reasons)))
     if inputs["trades"]:
-        sections.append(("Primary trades", _trade_rows(inputs["trades"]), None))
-    sections.append(_decision_section(inputs))
-    refusals = _counts(_refusals(inputs["events"]))
+        sections.append(trade_table("Closed trades", inputs["trades"]))
+    sections.extend(_decision_sections(inputs))
     sections.append(
-        (
-            "Refusals",
-            [[code, str(count)] for code, count in refusals] or [["None recorded", "0"]],
-            None,
-        )
+        _reason_table("Entries refused", _refusals(inputs["events"]), "No entry was refused.")
     )
-    sections.append(("Locks and cooldown", _lock_rows(inputs), None))
+    sections.append(_lock_section(inputs))
     sections.append(_shadow_section(inputs))
     sections.append(_advanced_operations(inputs))
     summary = {
@@ -316,26 +388,33 @@ def daily_content(store, user_id, period_key):
         "realized_net": totals["realized_net"],
         "zero_trade_reasons": reasons,
     }
-    title = f"NIFTY paper daily report {period_key}" + (" (zero-trade session)" if zero else "")
+    title = f"NIFTY daily report, {day_text(day)}" + (" (no trades)" if zero else "")
     return ("ZERO_TRADE" if zero else "STANDARD"), title, sections, summary
 
 
+SAFETY_EVENTS = {
+    "safety_incident": "Safety incidents raised",
+    "safety_acknowledged": "Safety incidents acknowledged",
+    "safety_resolved": "Safety incidents resolved",
+    "PROFIT_LOCK_ACTIVATED": "Profit locks started",
+    "PROFIT_FLOOR_UNREPRESENTABLE": "Profit floors with no matching price",
+    "paper_fill_verified": "Fills checked against the account",
+}
+
+
 def _advanced_operations(inputs):
-    kinds = (
-        "safety_incident",
-        "safety_acknowledged",
-        "safety_resolved",
-        "PROFIT_LOCK_ACTIVATED",
-        "PROFIT_FLOOR_UNREPRESENTABLE",
-        "paper_fill_verified",
+    counts = _event_counts(inputs)
+    return table(
+        "Protection and safety events",
+        (Column("Event", 0.8), Column("Times", 0.2, True)),
+        [[label, count(counts.get(kind, 0))] for kind, label in SAFETY_EVENTS.items()],
+        "Events recorded in this period only. Acknowledging an incident does not resolve it, and "
+        "a sent notification does not prove that anyone read it or that a position was closed.",
     )
-    counts = {kind: sum(event["kind"] == kind for event in inputs["events"]) for kind in kinds}
-    return (
-        "Protection and safety event evidence",
-        [[kind, str(count)] for kind, count in counts.items()],
-        "Recorded events in this report interval only. Acknowledgement is not resolution. "
-        "Notification acceptance does not establish human acknowledgement or a verified exit.",
-    )
+
+
+def _event_counts(inputs):
+    return dict(_counts(event["kind"] for event in inputs["events"]))
 
 
 def milestone_content(store, user_id, period_key):
@@ -353,33 +432,39 @@ def milestone_content(store, user_id, period_key):
     inputs = store.report_inputs(user_id, start, locked + timedelta(microseconds=1))
     totals = _trade_totals(inputs["trades"])
     threshold = detail.get("limit") if field == "loss" else detail.get("target")
+    loss = field == "loss"
+    reached = "Monthly loss limit reached" if loss else "Monthly profit target reached"
+    realized = detail.get("realized_net", month["realized_net"])
     sections = [
-        (
-            "Milestone",
+        stats(
             [
-                ["Month (IST)", month_key],
-                ["Lock", f"MONTHLY_{field.upper()}_LOCK"],
-                ["Locked at (UTC)", locked_at[:19]],
-                [
-                    "Realized net at lock (Rs)",
-                    str(detail.get("realized_net", month["realized_net"])),
-                ],
-                ["Loss limit (Rs)" if field == "loss" else "Profit target (Rs)", str(threshold)],
-                ["Trades this month to lock", str(totals["trades"])],
+                ["Net P&L when reached (Rs)", pnl(realized)],
+                ["Loss limit (Rs)" if loss else "Profit target (Rs)", money(threshold)],
+                ["Trades this month", count(totals["trades"])],
+            ]
+        ),
+        facts(
+            reached,
+            [
+                ["Month", month_text(month_key)],
+                ["Reached at (IST)", time_text(locked_at)],
+                ["Charges this month (Rs)", money(totals["fees"])],
             ],
-            "New primary entries are refused for the rest of the month. Exits and "
-            "protection continue.",
-        )
+            "New entries are refused for the rest of the month. Exits and protection continue.",
+        ),
     ]
     if inputs["trades"]:
-        sections.append(("Trades this month", _trade_rows(inputs["trades"]), None))
+        sections.append(trade_table("Trades this month", inputs["trades"]))
     summary = {
         "month": month_key,
         "lock": f"MONTHLY_{field.upper()}_LOCK",
         "realized_net": str(detail.get("realized_net", month["realized_net"])),
         "locked_at": locked_at,
     }
-    return "STANDARD", f"NIFTY paper milestone {month_key}: {field} lock", sections, summary
+    return "STANDARD", f"NIFTY {reached.lower()}, {month_text(month_key)}", sections, summary
+
+
+DAILY_VARIANTS = {"STANDARD": "Created", "ZERO_TRADE": "Created, no trades"}
 
 
 def month_content(store, user_id, period_key, sessions):
@@ -398,60 +483,73 @@ def month_content(store, user_id, period_key, sessions):
     }
     traded = [day for day in sessions if day in by_session]
     sections = [
-        (
+        _trade_stats(totals),
+        facts(
             "Month summary",
             [
-                ["Month (IST)", period_key],
-                ["Eligible sessions", str(len(sessions))],
-                ["Sessions with trades", str(len(traded))],
-                ["Zero-trade sessions", str(len(sessions) - len(traded))],
-                ["Closed trades", str(totals["trades"])],
-                ["Winning trades", str(totals["wins"])],
-                ["Fees (Rs)", totals["fees"]],
-                ["Realized net (Rs)", totals["realized_net"]],
-                ["Best trade (Rs)", totals["best"] or "n/a"],
-                ["Worst trade (Rs)", totals["worst"] or "n/a"],
-                ["Monthly loss lock", month.get("loss_locked_at") or "not set"],
-                ["Monthly profit lock", month.get("profit_locked_at") or "not set"],
-            ],
-            None,
-        ),
-        (
-            "Sessions",
-            [["Session", "Net (Rs)", "Daily report"]]
-            + [
+                ["Month", month_text(period_key)],
+                ["Trading sessions", count(len(sessions))],
+                ["Sessions with trades", count(len(traded))],
+                ["Sessions with no trades", count(len(sessions) - len(traded))],
+                ["Winning trades", f"{count(totals['wins'])} of {count(totals['trades'])}"],
+                ["Gross P&L (Rs)", pnl(totals["gross"])],
+                ["Charges (Rs)", money(totals["fees"])],
+                ["Realized net P&L (Rs)", pnl(totals["realized_net"])],
+                ["Best trade (Rs)", pnl(totals["best"], "No trades")],
+                ["Worst trade (Rs)", pnl(totals["worst"], "No trades")],
                 [
-                    day,
-                    str(sum(by_session.get(day, []), Decimal("0"))),
-                    daily.get(day, "not generated"),
+                    "Monthly loss lock since (IST)",
+                    time_text(month.get("loss_locked_at"), "Not set"),
+                ],
+                [
+                    "Monthly profit lock since (IST)",
+                    time_text(month.get("profit_locked_at"), "Not set"),
+                ],
+            ],
+        ),
+        table(
+            "Sessions",
+            (
+                Column("Session", 0.3),
+                Column("Trades", 0.15, True),
+                Column("Net P&L (Rs)", 0.25, True),
+                Column("Daily report", 0.3),
+            ),
+            [
+                [
+                    day_text(day),
+                    count(len(by_session.get(day, []))),
+                    pnl(sum(by_session.get(day, []), Decimal("0"))),
+                    DAILY_VARIANTS.get(daily.get(day), "Not created"),
                 ]
                 for day in sessions
             ],
-            None,
         ),
     ]
     if inputs["cooldowns"]:
         sections.append(
-            (
+            table(
                 "Loss cooldowns",
-                [["Loss session", "Cooldown session", "Net (Rs)"]]
-                + [
+                (
+                    Column("Losing session", 0.35),
+                    Column("No entries on", 0.35),
+                    Column("Net P&L (Rs)", 0.3, True),
+                ),
+                [
                     [
-                        row["loss_session"],
-                        row["cooldown_session"] or "unresolved",
-                        row["realized_net"],
+                        day_text(row["loss_session"]),
+                        day_text(row["cooldown_session"])
+                        if row["cooldown_session"]
+                        else "Not yet decided",
+                        pnl(row["realized_net"]),
                     ]
                     for row in inputs["cooldowns"]
                 ],
-                None,
             )
         )
-    refusals = _counts(_refusals(inputs["events"]))[:15]
     sections.append(
-        (
-            "Refusals",
-            [[code, str(count)] for code, count in refusals] or [["None recorded", "0"]],
-            None,
+        _reason_table(
+            "Entries refused", _refusals(inputs["events"]), "No entry was refused.", most=15
         )
     )
     sections.append(_shadow_section(inputs))
@@ -462,78 +560,7 @@ def month_content(store, user_id, period_key, sessions):
         "trades": totals["trades"],
         "realized_net": totals["realized_net"],
     }
-    return "STANDARD", f"NIFTY paper month-end report {period_key}", sections, summary
-
-
-#: Column shares of the printable width, by column count.
-COLUMN_WIDTHS = {
-    2: [0.6, 0.4],
-    3: [0.4, 0.3, 0.3],
-    8: [0.15, 0.27, 0.06, 0.1, 0.1, 0.09, 0.1, 0.13],
-}
-
-
-def render_pdf(title, sections, generated_at):
-    """Deterministic PDF bytes: no wall clock, invariant document id and dates."""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
-    styles = getSampleStyleSheet()
-    buffer = BytesIO()
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        invariant=1,
-        title=title,
-        author="OpenAlgo",
-        creator="OpenAlgo NIFTY paper reports",
-        subject="Paper simulation report",
-        leftMargin=15 * mm,
-        rightMargin=15 * mm,
-        topMargin=15 * mm,
-        bottomMargin=15 * mm,
-    )
-    story = [
-        Paragraph(escape(title), styles["Title"]),
-        Paragraph(
-            escape(
-                "Paper simulation only. No orders were placed or sent to a broker. "
-                f"Generated {generated_at.astimezone(UTC).isoformat()}."
-            ),
-            styles["Italic"],
-        ),
-        Spacer(1, 6 * mm),
-    ]
-    small = ParagraphStyle("NiftyCell", parent=styles["BodyText"], fontSize=7.5, leading=9)
-    width = A4[0] - 30 * mm
-    for heading, rows, note in sections:
-        story.append(Paragraph(escape(heading), styles["Heading2"]))
-        if rows:
-            columns = len(rows[0])
-            widths = COLUMN_WIDTHS.get(columns) or [1 / columns] * columns
-            cell = small if columns > 3 else styles["BodyText"]
-            table = Table(
-                [[Paragraph(escape(str(value)), cell) for value in row] for row in rows],
-                colWidths=[width * share for share in widths],
-                repeatRows=1 if columns > 3 else 0,
-            )
-            table.setStyle(
-                TableStyle(
-                    [
-                        ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
-                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ]
-                )
-            )
-            story.append(table)
-        if note:
-            story.append(Paragraph(escape(note), styles["Italic"]))
-        story.append(Spacer(1, 4 * mm))
-    document.build(story)
-    return buffer.getvalue()
+    return "STANDARD", f"NIFTY month-end report, {month_text(period_key)}", sections, summary
 
 
 def smtp_ready(settings):
@@ -557,6 +584,23 @@ def _default_send(*args, **kwargs):
     from utils.email_utils import send_email
 
     return send_email(*args, **kwargs)
+
+
+SUMMARY_LINES = (
+    ("realized_net", "Net P&L (Rs)", pnl),
+    ("trades", "Closed trades", count),
+    ("entries", "Entries filled", count),
+    ("sessions", "Trading sessions", count),
+)
+
+
+def _report_name(kind, period_key):
+    if kind == "DAILY":
+        return f"daily report, {day_text(period_key)}"
+    if kind == "MONTH_END":
+        return f"month-end report, {month_text(period_key)}"
+    reached = "loss limit" if period_key.endswith("LOSS_LOCK") else "profit target"
+    return f"monthly {reached} report, {month_text(period_key[:7])}"
 
 
 class ReportService:
@@ -770,26 +814,25 @@ class ReportService:
 
     def _message(self, row):
         summary = row["summary"]
-        lines = [
-            f"OpenAlgo NIFTY paper report: {row['kind']} {row['period_key']}",
-            f"Variant: {row['variant']}",
-        ]
-        for key in ("trades", "entries", "realized_net", "lock", "sessions"):
+        name = _report_name(row["kind"], row["period_key"])
+        lines = [f"{name[:1].upper()}{name[1:]}, sandbox account.", ""]
+        if "lock" in summary:
+            lines.append(f"{code_label(summary['lock'])}.")
+        for key, label, written in SUMMARY_LINES:
             if key in summary:
-                lines.append(f"{key.replace('_', ' ').capitalize()}: {summary[key]}")
+                lines.append(f"{label}: {written(summary[key])}")
         if summary.get("zero_trade_reasons"):
-            lines.append("No primary trade: " + ", ".join(summary["zero_trade_reasons"]))
+            lines += ["", "Why there were no trades:"]
+            lines += [f"- {code_label(code)}" for code in summary["zero_trade_reasons"]]
         lines += [
             "",
-            "Paper simulation only. The PDF report is attached.",
+            "These are sandbox results. No orders were sent to a broker. "
+            "The PDF report is attached.",
             "",
             "--",
             "Sent by OpenAlgo",
         ]
-        return (
-            f"OpenAlgo NIFTY {row['kind'].replace('_', '-').lower()} report {row['period_key']}",
-            "\n".join(lines),
-        )
+        return f"OpenAlgo NIFTY {name}", "\n".join(lines)
 
     def _attachment(self, row):
         path = resolve_report_path(self.store.report_dir, row["path"])

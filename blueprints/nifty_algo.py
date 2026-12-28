@@ -15,7 +15,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from database.nifty_algo_db import NiftyStore, StateConflict
 from extensions import socketio
 from services.nifty_algo import calendar as nifty_calendar
-from services.nifty_algo.analytics_report import analytics_pdf
+from services.nifty_algo.analytics_report import analytics_pdf, comparative_pdf
 from services.nifty_algo.config import StrategyConfig, active_configuration
 from services.nifty_algo.ledger_analytics import AnalyticsDataError
 from services.nifty_algo.paper_executor import NiftyPaperExecutor
@@ -1150,65 +1150,8 @@ def analytics_comparison():
             reason=request.args.get("reason") or None,
         )
         if request.args.get("format") == "pdf":
-            from services.nifty_algo.reports import render_pdf
-
-            sections = []
-            for mode in ("paper", "independent_shadow"):
-                metrics = data[mode]["metrics"]
-                sections.append(
-                    (
-                        mode.replace("_", " ").upper(),
-                        [
-                            [k, str(metrics[k]) if metrics is not None else "Unavailable"]
-                            for k in (
-                                "trades",
-                                "fills",
-                                "total_gross",
-                                "costs",
-                                "total_net",
-                                "maximum_drawdown",
-                            )
-                        ],
-                        "Independent modes; never add mirrors or research returns to PAPER capital.",
-                    )
-                )
-            sections.append(
-                (
-                    "Evidence and suggestions",
-                    [
-                        ["Mirrors (non-additive)", str(data["mirrors"]["total"])],
-                        [
-                            "Shadow outcomes unavailable",
-                            str(data["independent_shadow"]["unavailable_outcomes"]),
-                        ],
-                    ],
-                    "Sampled extrema are not continuous extremes. Quotes describe modeled PAPER fills, not broker execution.",
-                )
-            )
-            quality = data["paper"]["quality"]
-            sections.append(
-                (
-                    "Recorded execution quality",
-                    [
-                        [mode + ": " + key, str(value) if value is not None else "Unavailable"]
-                        for mode in ("entry", "exit", "protection")
-                        for key, value in quality[mode].items()
-                    ],
-                    "Recorded PAPER fills only; no broker execution claim.",
-                )
-            )
-            sections.append(
-                (
-                    "Evidence-based research suggestions",
-                    [
-                        [s["code"], s["message"], str(s["evidence_count"])]
-                        for s in quality["suggestions"]
-                    ],
-                    "Explicit approval required; no automatic strategy changes.",
-                )
-            )
             response = send_file(
-                BytesIO(render_pdf("NIFTY comparative analytics", sections, datetime.now(UTC))),
+                BytesIO(comparative_pdf(data, datetime.now(UTC))),
                 mimetype="application/pdf",
                 as_attachment=True,
                 download_name="nifty-comparative-analytics.pdf",
