@@ -256,7 +256,7 @@ class PcrSchedule:
                 self.done = True
                 return None
             try:
-                payload = self._fetch(config, slot)
+                payload, unpaired = self._fetch(config, slot)
                 completed = datetime.fromisoformat(payload["completed_at"])
                 self.store.record_event(self.user_id, READING, payload, completed)
             except ReadingRejected as exc:
@@ -268,10 +268,12 @@ class PcrSchedule:
                 return None
             self.done = True
             logger.info(
-                "NIFTY PCR reading slot=%s expiry=%s contracts=%d zero_oi=%d calls=%d puts=%d",
+                "NIFTY PCR reading slot=%s expiry=%s contracts=%d unpaired_strikes=%d "
+                "zero_oi=%d calls=%d puts=%d",
                 payload["slot"],
                 payload["expiry"],
                 payload["contracts"],
+                unpaired,
                 payload["zero_oi_contracts"],
                 payload["call_total"],
                 payload["put_total"],
@@ -337,11 +339,23 @@ class PcrSchedule:
         if totals["CE"] == 0:
             raise ReadingRejected("PCR_CALL_TOTAL_ZERO")
         scope = f"NIFTY:NFO:{universe['expiry']}:ALL_LISTED_STRIKES"
-        # The same completeness rules as the websocket PCR, without its age limits.
-        result = complete_pcr(contracts, quotes, config.pcr_kind, scope, completed, verified=True)
+        # The websocket PCR's completeness rules, without its age limits or strike pairing:
+        # an expiry normally lists some strikes with only a CE or only a PE.
+        result = complete_pcr(
+            contracts,
+            quotes,
+            config.pcr_kind,
+            scope,
+            completed,
+            verified=True,
+            require_pairs=False,
+        )
         if result is None:
             raise ReadingRejected("MASTER_UNIVERSE_INVALID")
-        return {
+        strikes = {
+            side: {item.strike for item in contracts if item.kind == side} for side in totals
+        }
+        payload = {
             **_scope(config),
             "value": result.value,
             "slot": slot.isoformat(),
@@ -354,3 +368,4 @@ class PcrSchedule:
             "call_total": totals["CE"],
             "put_total": totals["PE"],
         }
+        return payload, len(strikes["CE"] ^ strikes["PE"])

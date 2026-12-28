@@ -15,6 +15,9 @@ fix, live in [docs/releases](releases/).
   blocked every entry. A ratio from 1.0 to below 1.5 no longer blocks either
   side. Entries now also need the MACD line on the right side of zero, a close
   beyond the previous candle, and above-average 5-minute futures volume.
+- **Fixed: no hourly put-call ratio, so no entries.** An expiry in which some
+  strikes list only a call or only a put, which is normal, had every reading
+  refused. Those strikes now count in the totals. Restart OpenAlgo to apply it.
 - **The rules are not verified from the video.** They come from a secondary
   summary of it, not from the footage. Treat them as research.
 - **On upgrade**, a saved 3.3.0 configuration moves to 3.4.0 once no position is

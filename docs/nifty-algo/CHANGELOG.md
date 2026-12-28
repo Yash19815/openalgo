@@ -23,6 +23,14 @@ from the footage.
 - Show the PCR, when it was taken, when the next one is due and, when there is
   none, why and what to do, on the Dashboard and the Signal Monitor.
 
+### Fix
+
+- Accept an expiry in which some strikes list only a CE or only a PE. Every
+  scheduled reading of such an expiry failed with `MASTER_UNIVERSE_INVALID`, so PCR
+  stayed unavailable and entries stayed blocked. PCR is still total put OI over
+  total call OI of every listed contract. The reading's log line now gives the
+  number of unpaired strikes. Strategies up to 3.3.0 still require pairs.
+
 ### Upgrade notes
 
 - A saved 3.3.0 configuration moves to 3.4.0 once no position is open and no order

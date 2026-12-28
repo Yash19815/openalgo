@@ -40,7 +40,10 @@ one expiry in today's verified instrument master, requested through the shared
 multi-quote service with its own batching and rate limits. The ratio is total
 put OI over total call OI, or volume when `pcr_kind` is `VOLUME`. A missing or
 errored contract, or a call total of zero, rejects the whole reading; nothing is
-estimated or filled in. OI of zero on a contract is valid. The Angel mapping
+estimated or filled in. A strike listed with only a CE or only a PE is normal: its
+one contract counts in its side's total, and the number of such strikes is logged
+with the reading. A list with no CE or no PE at all is rejected. OI of zero on a
+contract is valid. The Angel mapping
 reports a missing OI as zero, so the number of zero-OI contracts is stored and
 logged with each reading.
 
@@ -89,7 +92,7 @@ the window.
 PCR defaults to OI, with volume explicitly selectable. Scope is one dated
 expiry's full native master strike universe, not the 47-strike tracker window.
 An optional `pcr_expiry` preserves a selected expiry; otherwise the nearest
-eligible expiry is chosen. CE and PE must cover identical strikes. Up to 3.3.0 the
+eligible expiry is chosen. Up to 3.3.0 CE and PE must cover identical strikes, the
 maximum source age is 90 seconds, the maximum cross-leg skew is five seconds and
 a value from 1.0 to below 1.5 passes neither side; 3.4.0 uses the scheduled reading
 and levels above.
