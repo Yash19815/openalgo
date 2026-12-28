@@ -8,6 +8,18 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: screens and reports redrawn
+
+- **NIFTY Algo now matches the rest of OpenAlgo.** It uses the shared cards, tables
+  and tabs in light and dark, and works on a phone. Codes, ids and raw data are
+  replaced by plain sentences, and a missing value is never shown as zero.
+- **The PDF reports and their email are redrawn**, with headline figures, totals,
+  repeated table headers and page numbers. Reports already made keep their layout.
+- **Two inputs changed units.** Fractions in Settings are entered as percentages, and
+  research times are entered in IST instead of UTC. What is stored is unchanged.
+- No trading rule, calculation, API or database table changed. Details:
+  [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: strategy 3.4.0
 
 - **New entry rules, still paper only.** The put-call ratio is now read once an

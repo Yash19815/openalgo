@@ -1,42 +1,61 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
 import { useState } from 'react'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Label } from '@/components/ui/label'
 import { niftyKeys, readNifty, requestMode, type TradingMode } from './api'
 import { describeError, type NiftyApiError } from './errors'
-import { CodeList, Facts, Flag, Panel, text } from './parts'
+import { dateTime, quantity } from './format'
+import { codeLabel } from './labels'
+import {
+  Actions,
+  Check,
+  DetailList,
+  Empty,
+  Failure,
+  Loading,
+  Note,
+  Reasons,
+  Section,
+  Status,
+  Subsection,
+} from './parts'
 
 const modeKey = [...niftyKeys.all, 'mode'] as const
+
+const KEY_SOURCES: Record<string, string> = {
+  env: 'Settings file on the server',
+  saved: 'Broker Configuration page',
+}
 
 /** Only these masked fields are rendered; anything else in the payload is ignored. */
 function BrokerStatusView({ broker }: { broker: TradingMode['broker'] }) {
   if (!broker.available)
     return (
-      <p className="nifty-empty">
-        Broker status unavailable{broker.code ? ` (${broker.code})` : ''}.
-      </p>
+      <Empty>{`Broker status is unavailable${broker.code ? `: ${codeLabel(broker.code)}` : ''}.`}</Empty>
     )
+  const saved = (value: boolean) => (value ? 'Saved' : 'Not saved')
   return (
-    <>
-      <Facts
-        rows={[
-          ['Broker', text(broker.broker_name ?? broker.broker, 'Not configured')],
-          ['Key source', text(broker.key_source, 'None')],
-        ]}
-      />
-      <div className="nifty-flags">
-        <Flag label="Broker auth token present" value={broker.auth_token_present} />
-        <Flag label="Feed token present" value={broker.feed_token_present} />
-        <Flag label="Session current" value={broker.session_current} />
-        <Flag label="Session revoked" value={broker.revoked} />
-        <Flag label="Broker API key configured" value={broker.api_key_configured} />
-        <Flag label="Broker API secret configured" value={broker.api_secret_configured} />
-        <Flag label="OpenAlgo API key configured" value={broker.openalgo_api_key_configured} />
-      </div>
-    </>
+    <DetailList
+      rows={[
+        ['Broker', broker.broker_name ?? broker.broker ?? 'Not configured'],
+        [
+          'Broker session',
+          broker.revoked ? 'Signed out' : broker.session_current ? 'Current' : 'Expired',
+        ],
+        ['Broker sign-in', broker.auth_token_present ? 'Signed in' : 'Not signed in'],
+        ['Market feed sign-in', broker.feed_token_present ? 'Signed in' : 'Not signed in'],
+        ['Broker API key', saved(broker.api_key_configured)],
+        ['Broker API secret', saved(broker.api_secret_configured)],
+        [
+          'Broker keys kept in',
+          broker.key_source
+            ? (KEY_SOURCES[broker.key_source] ?? codeLabel(broker.key_source))
+            : 'Not saved yet',
+        ],
+        ['OpenAlgo API key', broker.openalgo_api_key_configured ? 'Created' : 'Not created'],
+      ]}
+    />
   )
 }
 
@@ -60,8 +79,8 @@ export function TradingModePanel() {
       setAcknowledged(false)
       setNotice(
         (data as TradingMode & { changed?: boolean }).changed
-          ? `Mode is now ${data.mode}.`
-          : `Mode unchanged (${data.mode}).`
+          ? `Mode is now ${codeLabel(data.mode)}.`
+          : `Mode is still ${codeLabel(data.mode)}.`
       )
       queryClient.invalidateQueries({ queryKey: niftyKeys.all })
     },
@@ -75,56 +94,47 @@ export function TradingModePanel() {
     },
   })
   const data = query.data
+  const last = data?.history?.at(-1)
   return (
-    <Panel title="Trading mode">
+    <Section
+      title="Trading mode"
+      description={data?.broker ? `Current mode: ${codeLabel(data.mode)}.` : undefined}
+    >
       {query.isPending ? (
-        <output>Loading trading mode…</output>
+        <Loading label="Loading trading mode" />
       ) : query.error ? (
-        <p role="alert">{query.error.message}</p>
-      ) : !data ? (
-        <p className="nifty-empty">Trading mode unavailable.</p>
+        <Failure error={query.error} onRetry={() => query.refetch()} />
+      ) : !data?.broker ? (
+        <Empty>Trading mode is not available yet.</Empty>
       ) : (
         <>
-          <div className="nifty-mode-row">
-            <Badge variant={data.mode === 'PAPER' ? 'secondary' : 'destructive'}>
-              Mode: {data.mode}
-            </Badge>
-            <span className="nifty-muted">Revision {data.revision}</span>
-            <span className="nifty-muted">Adapter {data.adapter}</span>
-          </div>
-          <div className="nifty-banner nifty-banner-info">
-            <Lock size={16} aria-hidden />
-            <p>
+          <Alert>
+            <Lock className="h-4 w-4" aria-hidden />
+            <AlertDescription>
               Live trading is not available in this release. Every Live request is refused and
-              entries stay simulated.
-            </p>
-          </div>
-          <h3 className="nifty-subhead">Open primary exposure</h3>
-          <Facts
-            rows={[
-              ['Open positions', String(data.exposure.positions)],
-              ['Pending orders', String(data.exposure.pending_orders)],
-            ]}
-          />
-          <h3 className="nifty-subhead">Broker status (masked)</h3>
-          <BrokerStatusView broker={data.broker} />
-          <h3 className="nifty-subhead">Live readiness</h3>
-          <CodeList
-            codes={data.readiness}
-            label="Live readiness codes"
-            empty="No readiness codes reported."
-          />
-          <div className="nifty-check">
-            <Checkbox
-              id="nifty-live-ack"
-              checked={acknowledged}
-              onCheckedChange={(value) => setAcknowledged(value === true)}
+              entries stay in the sandbox.
+            </AlertDescription>
+          </Alert>
+          <Subsection title="Broker status">
+            <BrokerStatusView broker={data.broker} />
+          </Subsection>
+          <Subsection
+            title="What Live still needs"
+            note={`${quantity(data.exposure.positions)} open positions and ${quantity(data.exposure.pending_orders)} pending orders now.`}
+          >
+            <Reasons
+              codes={data.readiness}
+              label="Live requirements not met"
+              empty="Nothing is outstanding."
             />
-            <Label htmlFor="nifty-live-ack">
-              I understand Live mode would place real broker orders with real money.
-            </Label>
-          </div>
-          <div className="nifty-controls">
+          </Subsection>
+          <Check
+            id="nifty-live-ack"
+            label="I understand Live mode would place real broker orders with real money."
+            checked={acknowledged}
+            onChange={setAcknowledged}
+          />
+          <Actions>
             <Button
               variant="outline"
               disabled={change.isPending || !acknowledged || data.mode === 'LIVE'}
@@ -137,40 +147,33 @@ export function TradingModePanel() {
                 disabled={change.isPending}
                 onClick={() => change.mutate({ mode: 'PAPER', revision: data.revision })}
               >
-                Switch to Paper
+                Switch to Sandbox
               </Button>
             )}
-          </div>
-          {failure && (
-            <div role="alert" className="nifty-refusal">
-              {failure.code === 'REVISION_CONFLICT' ? (
-                <p>
-                  The trading mode changed elsewhere. The latest state was reloaded; review it and
-                  try again. (REVISION_CONFLICT)
-                </p>
-              ) : (
-                <>
-                  <p>
-                    {failure.message}
-                    {failure.code ? ` (${failure.code})` : ''}
-                  </p>
-                  {failure.reasons.length > 0 && (
-                    <CodeList codes={failure.reasons} label="Refusal reasons" empty="" />
-                  )}
-                </>
-              )}
-            </div>
-          )}
-          {notice && <output>{notice}</output>}
-          {data.history.length > 0 && (
-            <p className="nifty-muted">
-              Last change: {data.history[data.history.length - 1].previous} to{' '}
-              {data.history[data.history.length - 1].new} at{' '}
-              {data.history[data.history.length - 1].at}
-            </p>
+          </Actions>
+          {failure &&
+            (failure.code === 'REVISION_CONFLICT' ? (
+              <Failure>
+                The trading mode changed elsewhere. The latest state is shown now. Review it and try
+                again.
+              </Failure>
+            ) : (
+              <Failure>
+                <p>{failure.message}</p>
+                {failure.reasons.length > 0 && (
+                  <Reasons codes={failure.reasons} label="Refusal reasons" empty="" />
+                )}
+              </Failure>
+            ))}
+          {notice && <Status>{notice}</Status>}
+          {last && (
+            <Note>
+              Last changed from {codeLabel(last.previous)} to {codeLabel(last.new)} on{' '}
+              {dateTime(last.at)} IST.
+            </Note>
           )}
         </>
       )}
-    </Panel>
+    </Section>
   )
 }

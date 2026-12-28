@@ -24,6 +24,18 @@ const channels = [
   'monthly-summary',
   'research-insights',
 ]
+const channelLabels = [
+  'Critical alerts',
+  'System warnings',
+  'Strategy status',
+  'Live trades',
+  'Sandbox trades',
+  'Shadow trades',
+  'Risk limits',
+  'Daily summary',
+  'Monthly summary',
+  'Research',
+]
 const center = () => ({
   settings: {
     revision: 3,
@@ -94,11 +106,9 @@ it('shows worker outage, holds ambiguous deliveries and prevents uncertain repla
   )
   api.replay.mockRejectedValue(new Error('response lost'))
   view()
-  expect(await screen.findByText('OUTAGE; not operational')).toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Replay definite failure #12' })
-  ).not.toBeInTheDocument()
-  const button = await screen.findByRole('button', { name: 'Replay definite failure #11' })
+  expect(await screen.findByText('Not responding')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Send message 12 again' })).not.toBeInTheDocument()
+  const button = await screen.findByRole('button', { name: 'Send message 11 again' })
   await waitFor(() => expect(button).toBeEnabled())
   fireEvent.click(button)
   expect(await screen.findByRole('alert')).toHaveTextContent('Write outcome unavailable')
@@ -108,13 +118,16 @@ it('shows worker outage, holds ambiguous deliveries and prevents uncertain repla
 
 it('shows server-side credential status, unresolved incidents and all channel ID controls', async () => {
   view()
-  expect(await screen.findByText('Configured server-side')).toBeInTheDocument()
-  expect(screen.getByText('#1 PAPER: STALE_DATA / OPEN')).toBeInTheDocument()
+  expect(await screen.findByText('Saved on the server')).toBeInTheDocument()
+  expect(screen.getByText(/in Sandbox, open$/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Edit Discord settings' }))
-  for (const name of channels)
-    expect(screen.getByLabelText(`${name} channel ID`)).toBeInTheDocument()
+  for (const [index, label] of channelLabels.entries())
+    expect(screen.getByLabelText(label, { selector: 'input' })).toHaveValue(
+      String(200000000000000000n + BigInt(index))
+    )
   expect(screen.getByLabelText(/Bot token/)).toHaveValue('')
-  expect(screen.queryByLabelText('CRITICAL notifications')).not.toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: 'Warnings' })).toBeChecked()
+  expect(screen.queryByRole('checkbox', { name: /critical/i })).not.toBeInTheDocument()
 })
 
 it('clears replacement credentials immediately and saves the reviewed revision', async () => {
@@ -157,5 +170,5 @@ it('queues test intent once without claiming verified delivery', async () => {
   view()
   fireEvent.click(await screen.findByRole('button', { name: 'Queue test message' }))
   await waitFor(() => expect(api.action).toHaveBeenCalledWith('test', 3))
-  expect(await screen.findByText(/Inspect refreshed status and delivery queue/)).toBeInTheDocument()
+  expect(await screen.findByText(/Refresh the status to see the result/)).toBeInTheDocument()
 })

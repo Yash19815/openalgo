@@ -1,5 +1,10 @@
 # Stitch export mapping
 
+> Historical. The workspace no longer uses this export's colours, sidebar or type.
+> It is built from OpenAlgo's shared components and theme, in light and dark, with
+> the sections listed in the [changelog](CHANGELOG.md). `view=terminal` still opens
+> Positions.
+
 The NIFTY export is present at `../trader-bot/stitch_nifty_algo_trading_terminal/`. It is read-only source material. `STITCH_EXPORT_PATH` was unset during inspection. The target repository contains no equivalent export directory. The sibling export matches the requested NIFTY platform through its page titles, navigation and indicator labels.
 
 ## Inventory

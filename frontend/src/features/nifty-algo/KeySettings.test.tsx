@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import type { DataRecord } from './api'
 import { KeySettings } from './KeySettings'
 
 const value = {
@@ -85,9 +87,52 @@ describe('SuperTrend structured settings', () => {
     render(<KeySettings value={stored} onChange={onChange} />)
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Review published charge estimate' }))
-    expect(onChange).toHaveBeenCalledWith({ ...stored, brokerage: 25,
-      transaction_rate: 0.000355299, stt_sell_rate: 0.0015, gst_rate: 0.18,
-      sebi_rate: 0.000001, stamp_buy_rate: 0.00003 })
+    expect(onChange).toHaveBeenCalledWith({
+      ...stored,
+      brokerage: 25,
+      transaction_rate: 0.000355299,
+      stt_sell_rate: 0.0015,
+      gst_rate: 0.18,
+      sebi_rate: 0.000001,
+      stamp_buy_rate: 0.00003,
+    })
     expect(stored.stt_sell_rate).toBe(0.000625)
+  })
+})
+
+describe('settings stored as fractions', () => {
+  const rates = {
+    ...value,
+    premium_stop: '0.08',
+    daily_loss_fraction: '0.015',
+    early_booking_retrace_fraction: '0.30',
+    transaction_rate: '0.000355299',
+    sebi_rate: '0.000001',
+    gst_rate: '0.18',
+  }
+
+  it('shows percentages and saves the exact fraction, leaving the rest untouched', () => {
+    let draft: DataRecord = rates
+    function Form() {
+      const [current, setCurrent] = useState<DataRecord>(rates)
+      draft = current
+      return <KeySettings value={current} onChange={setCurrent} />
+    }
+    render(<Form />)
+    expect(screen.getByLabelText('Stop loss (%)')).toHaveValue('8')
+    expect(screen.getByLabelText('Daily loss limit (% of capital)')).toHaveValue('1.5')
+    expect(screen.getByLabelText('SEBI turnover fee (%)')).toHaveValue('0.0001')
+    expect(screen.getByLabelText('Exchange transaction charge (%)')).toHaveValue('0.0355299')
+
+    const stop = screen.getByLabelText('Stop loss (%)')
+    for (const typed of ['', '7', '7.', '7.0', '7.05']) {
+      fireEvent.change(stop, { target: { value: typed } })
+      expect(stop).toHaveDisplayValue(typed)
+    }
+    // Dividing these by 100 in floating point does not give the digits typed.
+    const charge = screen.getByLabelText('Exchange transaction charge (%)')
+    fireEvent.change(charge, { target: { value: '0.0355' } })
+    fireEvent.change(charge, { target: { value: '0.0355299' } })
+    expect(draft).toEqual({ ...rates, premium_stop: '0.0705' })
   })
 })

@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SELECTION_OPTIONS } from './KeySettings'
+import { openChoice } from './testing'
 import Workspace from './Workspace'
 
 const api = vi.hoisted(() => ({
@@ -12,9 +14,11 @@ const api = vi.hoisted(() => ({
   mode: vi.fn(),
   patch: vi.fn(),
   resend: vi.fn(),
+  save: vi.fn(),
 }))
 vi.mock('./api', () => ({
   createRecording: vi.fn(),
+  defineExperiment: vi.fn(),
   sealRecording: vi.fn(),
   acknowledgeSafetyIncident: vi.fn(),
   resolveSafetyIncident: vi.fn(),
@@ -22,7 +26,7 @@ vi.mock('./api', () => ({
   niftyKeys: { all: ['nifty-algo'] },
   readNifty: api.read,
   controlNifty: vi.fn(),
-  saveConfiguration: vi.fn(),
+  saveConfiguration: api.save,
   assessNativeHistory: vi.fn(),
   preparePaperMonitor: vi.fn(),
   uploadCalendar: api.upload,
@@ -274,16 +278,16 @@ describe('NIFTY paper-system panels', () => {
 
   it('renders cooldown and monthly lock state with labelled refusal codes', async () => {
     renderPage('risk')
-    const reasons = await screen.findByRole('list', { name: 'Entry refusal codes' })
+    const reasons = await screen.findByRole('list', { name: 'Entry locks in force' })
     expect(within(reasons).getByText('Loss cooldown active for this session')).toBeInTheDocument()
-    expect(within(reasons).getByText('COOLDOWN_ACTIVE')).toBeInTheDocument()
     expect(within(reasons).getByText('Monthly loss limit reached')).toBeInTheDocument()
-    expect(within(reasons).getByText('MONTHLY_LOSS_LOCK')).toBeInTheDocument()
-    expect(screen.getByText('-2150.00')).toBeInTheDocument()
-    expect(screen.getByText('Cooldown active: Yes')).toBeInTheDocument()
-    expect(screen.getByText('Monthly loss lock: Yes')).toBeInTheDocument()
-    expect(screen.getByText('Monthly profit lock: No')).toBeInTheDocument()
-    expect(screen.getByText('Locked since 2026-03-09T10:00:00+00:00')).toBeInTheDocument()
+    expect(reasons).not.toHaveTextContent(/[A-Z]_[A-Z]/)
+    const value = (label: string) => screen.getByText(label).nextElementSibling
+    expect(value('Realized P&L this month')).toHaveTextContent('-₹2,150.00')
+    expect(value('Cooldown today')).toHaveTextContent('Active')
+    expect(value('Monthly profit target')).toHaveTextContent('Not set')
+    expect(value('Monthly loss lock')).toHaveTextContent('09 Mar 2026, 15:30')
+    expect(value('Monthly profit lock')).not.toHaveTextContent('2026')
   })
 
   it('shows a trading-blocked banner when no calendar is approved', async () => {
@@ -296,7 +300,7 @@ describe('NIFTY paper-system panels', () => {
       risk: { ...risk, calendar: { year: 2026, status: 'APPROVED', approved_version_id: 7 } },
     })
     renderPage('risk')
-    await screen.findByRole('list', { name: 'Entry refusal codes' })
+    await screen.findByRole('list', { name: 'Entry locks in force' })
     expect(screen.queryByText('Trading blocked: no approved calendar')).not.toBeInTheDocument()
   })
 
@@ -453,10 +457,9 @@ describe('NIFTY paper-system panels', () => {
       await waitFor(() => expect(save).toBeEnabled())
       fireEvent.click(save)
       expect(
-        await screen.findByText(
-          'Entries not saved: Calendar version is not an editable draft (CALENDAR_UPDATE_REFUSED)'
-        )
-      ).toBeInTheDocument()
+        await screen.findByText(/Calendar version is not an editable draft/)
+      ).toHaveTextContent(/The entries were not saved/)
+      expect(screen.queryByText(/CALENDAR_UPDATE_REFUSED/)).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Save entries' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Approve calendar' })).toBeDisabled()
     })
@@ -490,10 +493,8 @@ describe('NIFTY paper-system panels', () => {
           expect.anything()
         )
       )
-      expect(
-        await screen.findByText('Entries saved. The backend reported no validation issues.')
-      ).toBeInTheDocument()
-      expect(screen.getByText('No validation issues.')).toBeInTheDocument()
+      expect(await screen.findByText('Entries saved. No issues remain.')).toBeInTheDocument()
+      expect(screen.getByText('No issues found.')).toBeInTheDocument()
       expect(screen.queryByText('Approval blocked')).not.toBeInTheDocument()
       const confirm = screen.getByRole('checkbox', {
         name: 'I confirm this is the 2026 NFO trading holiday calendar.',
@@ -524,19 +525,20 @@ describe('NIFTY paper-system panels', () => {
     expect(api.upload).not.toHaveBeenCalled()
   })
 
-  it('shows Live readiness codes and masked broker booleans without secrets', async () => {
+  it('shows Live requirements and masked broker status without secrets', async () => {
     const { container } = renderPage('connections')
-    const codes = await screen.findByRole('list', { name: 'Live readiness codes' })
-    expect(within(codes).getByText('AUTH_EXPIRED')).toBeInTheDocument()
+    const codes = await screen.findByRole('list', { name: 'Live requirements not met' })
     expect(within(codes).getByText('Broker session expired or not current')).toBeInTheDocument()
-    expect(within(codes).getByText('LIVE_NOT_READY')).toBeInTheDocument()
-    expect(screen.getByText('Mode: PAPER')).toBeInTheDocument()
-    expect(screen.getByText('Revision 3')).toBeInTheDocument()
-    expect(screen.getByText('Broker auth token present: Yes')).toBeInTheDocument()
-    expect(screen.getByText('Feed token present: No')).toBeInTheDocument()
+    expect(codes).not.toHaveTextContent(/[A-Z]_[A-Z]/)
+    expect(screen.getByText('Current mode: Sandbox.')).toBeInTheDocument()
+    const value = (label: string) => screen.getByText(label).nextElementSibling
+    expect(value('Broker sign-in')).toHaveTextContent('Signed in')
+    expect(value('Market feed sign-in')).toHaveTextContent('Not signed in')
+    expect(value('Broker keys kept in')).toHaveTextContent('Broker Configuration page')
+    expect(screen.queryByText(/LIVE_ADAPTER_STUB/)).not.toBeInTheDocument()
     expect(screen.getByText(/Live trading is not available in this release/)).toBeInTheDocument()
     expect(container.textContent).not.toContain(SECRET)
-    expect(screen.queryByRole('button', { name: 'Switch to Paper' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Switch to Sandbox' })).not.toBeInTheDocument()
   })
 
   it('sends a Live request with acknowledged true only after the box is checked', async () => {
@@ -566,9 +568,9 @@ describe('NIFTY paper-system panels', () => {
       )
     )
     const refusal = await screen.findByRole('list', { name: 'Refusal reasons' })
-    expect(within(refusal).getByText('STATIC_IP_UNVERIFIED')).toBeInTheDocument()
     expect(within(refusal).getByText('Static IP registration unverified')).toBeInTheDocument()
-    expect(screen.getByText(/MODE_CHANGE_REFUSED/)).toBeInTheDocument()
+    expect(screen.getByText('Trading mode change refused.')).toBeInTheDocument()
+    expect(screen.queryByText(/MODE_CHANGE_REFUSED/)).not.toBeInTheDocument()
   })
 
   it('refetches the mode after a revision conflict', async () => {
@@ -577,7 +579,7 @@ describe('NIFTY paper-system panels', () => {
       response: { status: 409, data: { code: 'REVISION_CONFLICT', message: 'stale' } },
     })
     renderPage('connections')
-    const toPaper = await screen.findByRole('button', { name: 'Switch to Paper' })
+    const toPaper = await screen.findByRole('button', { name: 'Switch to Sandbox' })
     const before = api.read.mock.calls.filter(([name]) => name === 'mode').length
     fireEvent.click(toPaper)
     await waitFor(() =>
@@ -591,38 +593,47 @@ describe('NIFTY paper-system panels', () => {
 
   it('offers only ATM, ITM and DELTA contract selection', async () => {
     renderPage('configuration')
-    const select = await screen.findByLabelText('Contract moneyness')
-    const values = within(select)
-      .getAllByRole('option')
-      .map((option) => (option as HTMLOptionElement).value)
-    expect(values).toEqual(['ATM', 'ITM', 'DELTA'])
-    expect(values).not.toContain('OTM')
-    fireEvent.change(screen.getByLabelText('Monthly profit target (Rs, optional)'), {
-      target: { value: '1500' },
-    })
-    const json = JSON.parse(
-      (screen.getByLabelText('Versioned research parameters') as HTMLTextAreaElement).value
+    const options = await openChoice('Contract moneyness')
+    expect(options.map((option) => option.textContent)).toEqual(
+      SELECTION_OPTIONS.map(([, label]) => label)
     )
-    expect(json.monthly_profit_target).toBe('1500')
-    fireEvent.change(screen.getByLabelText('Monthly profit target (Rs, optional)'), {
-      target: { value: '' },
+    expect(SELECTION_OPTIONS.map(([value]) => value)).toEqual(['ATM', 'ITM', 'DELTA'])
+    fireEvent.keyDown(options[0], { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
+  })
+
+  it('saves the whole configuration with only the edited values changed', async () => {
+    api.save.mockResolvedValue({ status: 'success' })
+    renderPage('configuration')
+    const target = await screen.findByLabelText('Monthly profit target (₹, optional)')
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }))
+    const stored = {
+      selection: 'ATM',
+      monthly_loss_limit: '2000',
+      monthly_profit_target: null,
+      max_lots: 3,
+    }
+    fireEvent.change(target, { target: { value: '1500' } })
+    save()
+    await waitFor(() => expect(api.save).toHaveBeenCalledTimes(1))
+    expect(api.save.mock.calls[0][0]).toEqual({
+      revision: 4,
+      configuration_id: 'cfg',
+      configuration: { ...stored, monthly_profit_target: '1500' },
     })
-    const cleared = JSON.parse(
-      (screen.getByLabelText('Versioned research parameters') as HTMLTextAreaElement).value
-    )
-    expect(cleared.monthly_profit_target).toBeNull()
   })
 
   it('labels mirror P&L non-additive and lists research outcomes', async () => {
     renderPage('research')
-    expect(await screen.findByText('Mirror of primary entry')).toBeInTheDocument()
-    expect(screen.getByText('212.35')).toBeInTheDocument()
-    expect(screen.getByText('93.4')).toBeInTheDocument()
+    expect(await screen.findByText('Mirror of sandbox trade')).toBeInTheDocument()
+    expect(screen.getByText('+212.35')).toBeInTheDocument()
+    expect(screen.getByText('93.40')).toBeInTheDocument()
     expect(screen.getByText('-120.00')).toBeInTheDocument()
-    expect(screen.getAllByText('non-additive').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText('410.20', { selector: 'td' })).toBeInTheDocument()
+    expect(screen.getAllByText('Not added to totals').length).toBeGreaterThanOrEqual(2)
+    const closed = screen.getByRole('table', { name: 'Recently closed shadows' })
+    expect(within(closed).getByText('+410.20')).toBeInTheDocument()
     expect(await screen.findByText('Favorable threshold reached')).toBeInTheDocument()
-    expect(screen.getByText('THRESHOLD_FAVORABLE')).toBeInTheDocument()
+    expect(screen.queryByText('THRESHOLD_FAVORABLE')).not.toBeInTheDocument()
   })
 
   it('lists reports with status, attempts, download links and zero-trade reasons', async () => {
@@ -630,19 +641,22 @@ describe('NIFTY paper-system panels', () => {
     const table = await screen.findByRole('table', { name: 'Generated reports' })
     const rows = within(table).getAllByRole('row')
     expect(rows).toHaveLength(4)
-    expect(within(rows[1]).getByText('Daily (zero-trade)')).toBeInTheDocument()
-    expect(within(rows[1]).getByText('FAILED')).toBeInTheDocument()
-    expect(within(rows[1]).getByText(/SMTPAuthenticationError/)).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Daily, no trades')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Failed')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('The mail server refused the sign-in')).toBeInTheDocument()
     expect(within(rows[1]).getByText('5 / 5')).toBeInTheDocument()
     expect(within(rows[1]).getByText('Loss cooldown active for this session')).toBeInTheDocument()
     expect(within(rows[1]).getByText('No eligible signal in the session')).toBeInTheDocument()
-    const download = within(rows[2]).getByRole('link', { name: 'Download 2026-03-09.pdf' })
+    const download = within(rows[2]).getByRole('link', {
+      name: 'Download the 09 Mar 2026 daily report',
+    })
     expect(download).toHaveAttribute('href', '/api/nifty-algo/reports/11/pdf')
-    expect(within(rows[2]).getByText('SENT')).toBeInTheDocument()
-    expect(within(rows[3]).getByText('Milestone')).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Sent')).toBeInTheDocument()
+    expect(within(rows[3]).getByText('Mar 2026')).toBeInTheDocument()
+    expect(within(rows[3]).getByText('Monthly loss limit reached')).toBeInTheDocument()
     expect(within(rows[3]).queryByRole('link')).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /^Resend/ })).toHaveLength(1)
-    expect(screen.queryByText(/SMTP is not configured/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Email is not set up/)).not.toBeInTheDocument()
     expect(container.textContent).not.toContain(SECRET)
   })
 
@@ -657,11 +671,13 @@ describe('NIFTY paper-system panels', () => {
       },
     })
     renderPage('reports')
-    fireEvent.click(await screen.findByRole('button', { name: 'Resend 2026-03-10' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Resend the 10 Mar 2026 daily, no trades report' })
+    )
     await waitFor(() => expect(api.resend).toHaveBeenCalledWith(12, expect.anything()))
     expect(
       await screen.findByText(
-        'Resend refused: Only a failed or skipped delivery can be resent. (RESEND_REFUSED)'
+        'The report was not queued. Only a failed or skipped delivery can be resent.'
       )
     ).toBeInTheDocument()
   })
@@ -676,10 +692,12 @@ describe('NIFTY paper-system panels', () => {
       },
     })
     renderPage('reports')
-    expect(await screen.findByText(/SMTP is not configured/)).toBeInTheDocument()
-    expect(screen.getByText('SKIPPED_NO_SMTP')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Resend 2026-03-09' }))
-    expect(await screen.findByText('Report 2026-03-09 queued for delivery.')).toBeInTheDocument()
+    expect(await screen.findByText(/Email is not set up/)).toBeInTheDocument()
+    expect(screen.getByText('Email not set up')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Resend the 09 Mar 2026 daily report' }))
+    expect(
+      await screen.findByText('The 09 Mar 2026 daily report is queued for email.')
+    ).toBeInTheDocument()
   })
 
   it('shows an empty state before any report exists', async () => {

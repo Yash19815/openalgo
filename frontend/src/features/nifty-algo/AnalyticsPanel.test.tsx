@@ -89,9 +89,9 @@ afterEach(() => {
 
 it('shows full-period totals separately from fill pagination and unavailable marks', async () => {
   mount()
-  expect((await screen.findAllByText('1234.50')).length).toBeGreaterThan(0)
+  expect((await screen.findAllByText('+1,234.50')).length).toBeGreaterThan(0)
   expect(screen.getByText('NIFTY_TEST_CE')).toBeInTheDocument()
-  expect(screen.getByText(/not mark-to-market/i, { selector: 'p' })).toBeInTheDocument()
+  expect(screen.getByText(/not mark-to-market/i)).toBeInTheDocument()
   expect(screen.getByText(/planned risk available for 0 of 205/i)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Next fills' }))
   await waitFor(() => expect(api.read).toHaveBeenCalledWith('analytics?limit=25&offset=25'))
@@ -103,9 +103,9 @@ it('shows fill-timed curves and daily groups independently of the detail page', 
   expect(screen.getByRole('img', { name: 'Realized equity chart' })).toBeInTheDocument()
   expect(screen.getByRole('img', { name: 'Realized drawdown chart' })).toBeInTheDocument()
   const daily = screen.getByRole('table', { name: 'Daily realized results (IST)' })
-  expect(within(daily).getByText('2026-11-19')).toBeInTheDocument()
-  expect(within(daily).getByText('1234.50')).toBeInTheDocument()
-  expect(screen.getByText('1555.50')).toBeInTheDocument()
+  expect(within(daily).getByText('19 Nov 2026')).toBeInTheDocument()
+  expect(within(daily).getByText('+1,234.50')).toBeInTheDocument()
+  expect(screen.getByText('+1,555.50')).toBeInTheDocument()
 })
 
 it('exports the applied period and surfaces PDF failures without hiding metrics', async () => {
@@ -134,7 +134,7 @@ it('applies an explicit half-open IST period and resets fill pagination', async 
   fireEvent.click(screen.getByRole('button', { name: 'Next fills' }))
   await waitFor(() => expect(api.read).toHaveBeenCalledWith('analytics?limit=25&offset=25'))
   fireEvent.change(screen.getByLabelText('Start (IST)'), { target: { value: '2026-11-01' } })
-  fireEvent.change(screen.getByLabelText('End (IST, exclusive)'), {
+  fireEvent.change(screen.getByLabelText('End (IST, not included)'), {
     target: { value: '2026-12-01' },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Apply period' }))

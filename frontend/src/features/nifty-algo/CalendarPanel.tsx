@@ -1,11 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarX2, Pencil, Plus, Trash2, Upload } from 'lucide-react'
 import { type ChangeEvent, useState } from 'react'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import {
   approveCalendar,
   type CalendarEntry,
@@ -18,8 +25,24 @@ import {
   updateCalendarEntries,
   uploadCalendar,
 } from './api'
-import { describeError } from './errors'
-import { Code, CodeList, Panel, text } from './parts'
+import { calendarDate, istDay, quantity } from './format'
+import { codeLabel, humanise } from './labels'
+import {
+  Actions,
+  Check,
+  DataTable,
+  Empty,
+  Failure,
+  Field,
+  Fields,
+  Loading,
+  Note,
+  Reasons,
+  Section,
+  Status,
+  StatusBadge,
+  Subsection,
+} from './parts'
 import { useRiskOverview } from './RiskLocksPanel'
 
 const calendarKey = [...niftyKeys.all, 'calendar/versions'] as const
@@ -30,35 +53,31 @@ export function CalendarBanner() {
   const calendar = risk.data?.calendar
   if (calendar?.status !== 'CALENDAR_UNAPPROVED') return null
   return (
-    <div className="nifty-banner" role="alert">
-      <CalendarX2 size={18} aria-hidden />
-      <div>
-        <strong>Trading blocked: no approved calendar</strong>
-        <p>
-          New entries are refused until an NSE F&amp;O holiday calendar for {calendar.year} is
-          uploaded and approved. <Code code="CALENDAR_UNAPPROVED" />
-        </p>
-      </div>
-    </div>
+    <Alert variant="destructive">
+      <CalendarX2 className="h-4 w-4" aria-hidden />
+      <AlertTitle>Trading blocked: no approved calendar</AlertTitle>
+      <AlertDescription>
+        New entries are refused until you upload and approve the NSE F&amp;O holiday calendar for{' '}
+        {calendar.year} in the Calendar section.
+      </AlertDescription>
+    </Alert>
   )
 }
 
 /** Mirrors the backend approval rule: NFO segment and no ambiguous entry. */
 export function approvalBlocks(version: CalendarVersion): string[] {
   const blocks: string[] = []
-  if (version.status !== 'DRAFT') blocks.push(`Version is ${version.status}, not a draft.`)
-  if (version.segment !== 'NFO') blocks.push(`Segment ${version.segment} is not confirmed as NFO.`)
+  if (version.status !== 'DRAFT')
+    blocks.push(`This calendar is ${codeLabel(version.status).toLowerCase()}, not a draft.`)
+  if (version.segment !== 'NFO') blocks.push('The document is not confirmed as an F&O calendar.')
   const ambiguous = version.entries.filter((entry) => entry.ambiguous).length
   if (ambiguous) blocks.push(`${ambiguous} ambiguous entr${ambiguous === 1 ? 'y' : 'ies'}.`)
-  if (!version.entries.length) blocks.push('No holiday entries were parsed.')
+  if (!version.entries.length) blocks.push('No holidays were found in the document.')
   return blocks
 }
 
-function statusVariant(status: CalendarVersion['status']) {
-  if (status === 'APPROVED') return 'default' as const
-  if (status === 'REJECTED') return 'destructive' as const
-  return 'secondary' as const
-}
+/** An entry can carry several issues, comma-separated. */
+const issueText = (issue: string) => issue.split(',').map(codeLabel).join('. ')
 
 interface EditRow {
   key: number
@@ -130,87 +149,85 @@ function CalendarEntryEditor({
   const update = (key: number, change: Partial<EditRow>) =>
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...change } : row)))
   const unreviewed = rows.filter((row) => row.flagged && !reviewed(row)).length
-  const failure = save.error ? describeError(save.error) : null
   return (
-    <div className="nifty-entry-editor">
-      <p className="nifty-muted">
-        Correct each flagged row against the NSE circular. Change its date, or tick Date confirmed
-        when the date shown is right, or remove the row. The backend re-validates every row on save.
-      </p>
-      <div className="nifty-table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Name</th>
-              <th>Flagged issue</th>
-              <th>Date confirmed</th>
-              <th>Remove</th>
-            </tr>
-          </thead>
-          <tbody>
+    <div className="space-y-4">
+      <Note>
+        Check each flagged row against the NSE circular. Change its date, tick Date confirmed when
+        the date shown is right, or remove the row. Every row is checked again when you save.
+      </Note>
+      {rows.length > 0 && (
+        <Table aria-label="Edit holidays">
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">Date</TableHead>
+              <TableHead scope="col">Holiday</TableHead>
+              <TableHead scope="col">Issue</TableHead>
+              <TableHead scope="col">Date confirmed</TableHead>
+              <TableHead scope="col">
+                <span className="sr-only">Remove</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {rows.map((row, index) => {
               const label = `row ${index + 1}`
               return (
-                <tr key={row.key} data-ambiguous={row.flagged && !reviewed(row)}>
-                  <td>
+                <TableRow key={row.key} data-ambiguous={row.flagged && !reviewed(row)}>
+                  <TableCell>
                     <Input
                       type="date"
+                      className="w-40"
                       aria-label={`Date for ${label}`}
                       value={row.date}
                       onChange={(event) => update(row.key, { date: event.target.value })}
                     />
-                  </td>
-                  <td>
+                  </TableCell>
+                  <TableCell>
                     <Input
+                      className="min-w-48"
                       aria-label={`Name for ${label}`}
                       value={row.name}
                       onChange={(event) => update(row.key, { name: event.target.value })}
                     />
-                  </td>
-                  <td>
-                    {row.issue
-                      ? row.issue.split(',').map((code) => <Code key={code} code={code} />)
-                      : row.isNew
-                        ? 'New row'
-                        : 'None'}
-                  </td>
-                  <td>
-                    {row.flagged ? (
+                  </TableCell>
+                  <TableCell className="min-w-48 whitespace-normal">
+                    {row.issue ? issueText(row.issue) : row.isNew ? 'New row' : 'None'}
+                  </TableCell>
+                  <TableCell>
+                    {row.flagged && (
                       <Checkbox
                         aria-label={`Date confirmed for ${label}`}
                         checked={row.confirmed}
                         onCheckedChange={(value) => update(row.key, { confirmed: value === true })}
                       />
-                    ) : (
-                      ''
                     )}
-                  </td>
-                  <td>
+                  </TableCell>
+                  <TableCell className="text-right">
                     <Button
-                      size="sm"
+                      size="icon"
                       variant="ghost"
                       aria-label={`Remove ${label}`}
                       onClick={() =>
                         setRows((current) => current.filter((item) => item.key !== row.key))
                       }
                     >
-                      <Trash2 size={14} aria-hidden />
+                      <Trash2 className="h-4 w-4" aria-hidden />
                     </Button>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               )
             })}
-          </tbody>
-        </table>
-      </div>
-      {!rows.length && <p className="nifty-empty">No rows. Add the holidays from the circular.</p>}
-      {unreviewed > 0 && (
-        <p className="nifty-muted">
-          {unreviewed} flagged row{unreviewed === 1 ? '' : 's'} still need review before saving.
-        </p>
+          </TableBody>
+        </Table>
       )}
-      <div className="nifty-controls">
+      {!rows.length && <Empty>No rows. Add the holidays from the circular.</Empty>}
+      {unreviewed > 0 && (
+        <Note>
+          {unreviewed} flagged {unreviewed === 1 ? 'row needs' : 'rows need'} review before you can
+          save.
+        </Note>
+      )}
+      <Actions>
         <Button
           variant="outline"
           onClick={() => {
@@ -232,25 +249,20 @@ function CalendarEntryEditor({
             setNextKey((key) => key + 1)
           }}
         >
-          <Plus size={14} />
+          <Plus className="h-4 w-4" aria-hidden />
           Add row
         </Button>
         <Button
           disabled={save.isPending || unreviewed > 0}
           onClick={() => save.mutate({ id: version.id, entries: entriesPayload(rows) })}
         >
-          {save.isPending ? 'Saving…' : 'Save entries'}
+          {save.isPending ? 'Saving...' : 'Save entries'}
         </Button>
         <Button variant="ghost" disabled={save.isPending} onClick={() => onDone(null)}>
           Cancel editing
         </Button>
-      </div>
-      {failure && (
-        <p role="alert">
-          Entries not saved: {failure.message}
-          {failure.code ? ` (${failure.code})` : ''}
-        </p>
-      )}
+      </Actions>
+      {save.error && <Failure error={save.error}>The entries were not saved.</Failure>}
     </div>
   )
 }
@@ -266,112 +278,103 @@ function VersionDetail({ version }: { version: CalendarVersion }) {
   const blocks = [...approvalBlocks(version), ...(editing ? ['Entry edits are not saved.'] : [])]
   const busy = approve.isPending || reject.isPending
   const failure = approve.error || reject.error
+  const diff = version.preview_diff
   return (
-    <div className="nifty-calendar-detail">
-      <h3 className="nifty-subhead">
-        Version {version.id}: {version.year} {version.segment}{' '}
-        <Badge variant={statusVariant(version.status)}>{version.status}</Badge>
-      </h3>
-      <p className="nifty-muted">
-        Source {version.source_filename} · uploaded {version.created_at}
-        {version.approved_at ? ` · approved ${version.approved_at}` : ''}
-      </p>
-      <h4 className="nifty-subhead">Validation issues</h4>
-      <CodeList codes={version.issues} label="Calendar issues" empty="No validation issues." />
-      {savedNotice && <output>{savedNotice}</output>}
-      <h4 className="nifty-subhead">
-        Parsed holidays
-        {version.status === 'DRAFT' && !editing && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setSavedNotice('')
-              setConfirmed(false)
-              setEditing(true)
+    <div className="space-y-6 border-t pt-6">
+      <Subsection
+        title={`${version.year} F&O holiday calendar`}
+        note={`From ${version.source_filename}, uploaded ${istDay(version.created_at)}${
+          version.approved_at ? `, approved ${istDay(version.approved_at)}` : ''
+        }.`}
+        actions={<StatusBadge status={version.status} />}
+      >
+        <Reasons codes={version.issues} label="Calendar issues" empty="No issues found." />
+        {savedNotice && <Status>{savedNotice}</Status>}
+      </Subsection>
+      <Subsection
+        title="Holidays"
+        actions={
+          version.status === 'DRAFT' &&
+          !editing && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setSavedNotice('')
+                setConfirmed(false)
+                setEditing(true)
+              }}
+            >
+              <Pencil className="h-4 w-4" aria-hidden />
+              Edit entries
+            </Button>
+          )
+        }
+      >
+        {editing && version.status === 'DRAFT' ? (
+          <CalendarEntryEditor
+            version={version}
+            onDone={(saved) => {
+              setEditing(false)
+              if (saved)
+                setSavedNotice(
+                  saved.issues.length
+                    ? `Entries saved. ${saved.issues.length} ${saved.issues.length === 1 ? 'issue remains' : 'issues remain'}.`
+                    : 'Entries saved. No issues remain.'
+                )
             }}
-          >
-            <Pencil size={14} />
-            Edit entries
-          </Button>
+          />
+        ) : (
+          <DataTable
+            label="Holidays in this calendar"
+            empty="No holidays were found in the document."
+            rows={version.entries}
+            rowKey={(entry, index) => `${entry.date ?? 'undated'}-${index}`}
+            columns={[
+              { header: 'Date', cell: (entry) => calendarDate(entry.date, 'Could not be read') },
+              {
+                header: 'Day',
+                cell: (entry) => (entry.weekday ? humanise(entry.weekday) : 'Not stated'),
+              },
+              { header: 'Holiday', wrap: true, cell: (entry) => entry.name },
+              {
+                header: 'Issue',
+                wrap: true,
+                cell: (entry) => (entry.issue ? issueText(entry.issue) : 'None'),
+              },
+            ]}
+          />
         )}
-      </h4>
-      {editing && version.status === 'DRAFT' ? (
-        <CalendarEntryEditor
-          version={version}
-          onDone={(saved) => {
-            setEditing(false)
-            if (saved)
-              setSavedNotice(
-                saved.issues.length
-                  ? `Entries saved. The backend reported ${saved.issues.length} validation issue${saved.issues.length === 1 ? '' : 's'}.`
-                  : 'Entries saved. The backend reported no validation issues.'
-              )
-          }}
-        />
-      ) : version.entries.length ? (
-        <div className="nifty-table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Weekday</th>
-                <th>Name</th>
-                <th>Issue</th>
-              </tr>
-            </thead>
-            <tbody>
-              {version.entries.map((entry, index) => (
-                <tr key={`${entry.date ?? 'undated'}-${index}`} data-ambiguous={entry.ambiguous}>
-                  <td>{text(entry.date, 'Unreadable')}</td>
-                  <td>{text(entry.weekday, '')}</td>
-                  <td>{entry.name}</td>
-                  <td>
-                    {entry.issue
-                      ? entry.issue.split(',').map((code) => <Code key={code} code={code} />)
-                      : 'None'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className="nifty-empty">No holiday entries parsed.</p>
+      </Subsection>
+      {diff && (diff.legacy_only.length > 0 || diff.calendar_only.length > 0) && (
+        <Note>
+          This differs from the holiday list built in to OpenAlgo. Only in the built-in list:{' '}
+          {diff.legacy_only.map((day) => calendarDate(day)).join(', ') || 'none'}. Only in this
+          calendar: {diff.calendar_only.map((day) => calendarDate(day)).join(', ') || 'none'}.
+        </Note>
       )}
-      {version.preview_diff &&
-        (version.preview_diff.legacy_only.length > 0 ||
-          version.preview_diff.calendar_only.length > 0) && (
-          <p className="nifty-muted">
-            Differs from the built-in holiday list. Only in built-in list:{' '}
-            {version.preview_diff.legacy_only.join(', ') || 'none'}. Only in this calendar:{' '}
-            {version.preview_diff.calendar_only.join(', ') || 'none'}.
-          </p>
-        )}
       {version.status === 'DRAFT' && (
         <>
           {blocks.length > 0 && (
-            <div className="nifty-blocked">
-              <strong>Approval blocked</strong>
-              <ul>
-                {blocks.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            </div>
+            <Alert variant="warning">
+              <AlertTitle>Approval blocked</AlertTitle>
+              <AlertDescription>
+                <ul className="list-disc space-y-1 pl-5">
+                  {blocks.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
           )}
-          <div className="nifty-check">
-            <Checkbox
-              id={`calendar-confirm-${version.id}`}
-              checked={confirmed}
-              disabled={blocks.length > 0}
-              onCheckedChange={(value) => setConfirmed(value === true)}
-            />
-            <Label htmlFor={`calendar-confirm-${version.id}`}>
-              I confirm this is the {version.year} {version.segment} trading holiday calendar.
-            </Label>
-          </div>
-          <div className="nifty-controls">
+          <Check
+            id={`calendar-confirm-${version.id}`}
+            label={`I confirm this is the ${version.year} ${version.segment} trading holiday calendar.`}
+            checked={confirmed}
+            disabled={blocks.length > 0}
+            onChange={setConfirmed}
+          />
+          <Actions>
             <Button
               disabled={busy || blocks.length > 0 || !confirmed}
               onClick={() => approve.mutate(version)}
@@ -381,17 +384,12 @@ function VersionDetail({ version }: { version: CalendarVersion }) {
             <Button variant="outline" disabled={busy} onClick={() => reject.mutate(version.id)}>
               Reject calendar
             </Button>
-          </div>
+          </Actions>
         </>
       )}
-      {failure && (
-        <p role="alert">
-          {describeError(failure).message}
-          {describeError(failure).code ? ` (${describeError(failure).code})` : ''}
-        </p>
-      )}
-      {approve.isSuccess && <output>Calendar approved.</output>}
-      {reject.isSuccess && <output>Calendar rejected.</output>}
+      {failure && <Failure error={failure} />}
+      {approve.isSuccess && <Status>Calendar approved.</Status>}
+      {reject.isSuccess && <Status>Calendar rejected.</Status>}
     </div>
   )
 }
@@ -440,93 +438,84 @@ export function CalendarPanel() {
     upload.mutate({ file, year: parsedYear })
   }
 
-  const uploadFailure = upload.error ? describeError(upload.error) : null
   return (
     <>
       <CalendarBanner />
-      <Panel title="Upload NSE F&O holiday calendar">
-        <div className="nifty-form">
-          <Label htmlFor="nifty-calendar-file">Holiday circular (PDF or CSV)</Label>
-          <Input
-            id="nifty-calendar-file"
-            type="file"
-            accept=".pdf,.csv,application/pdf,text/csv"
-            onChange={choose}
-          />
-          <p className="nifty-muted">
-            Maximum 2 MB. CSV needs date,name columns. Uploads are never auto-approved.
-          </p>
-          <Label htmlFor="nifty-calendar-year">Calendar year (optional)</Label>
-          <Input
-            id="nifty-calendar-year"
-            inputMode="numeric"
-            placeholder="Detected from the document"
-            value={year}
-            onChange={(event) => setYear(event.target.value.trim())}
-          />
-          <div>
-            <Button disabled={!file || upload.isPending} onClick={submit}>
-              <Upload size={14} />
-              {upload.isPending ? 'Uploading…' : 'Upload calendar'}
-            </Button>
-          </div>
-        </div>
-        {fileError && <p role="alert">{fileError}</p>}
-        {uploadFailure && (
-          <p role="alert">
-            {uploadFailure.message}
-            {uploadFailure.code ? ` (${uploadFailure.code})` : ''}
-          </p>
-        )}
-        {upload.isSuccess && <output>Draft created. Review it below before approving.</output>}
-      </Panel>
-      <Panel title="Calendar versions">
+      <Section
+        title="Upload a holiday calendar"
+        description="Use the NSE F&O holiday circular as a PDF, or a CSV file with date and name columns, up to 2 MB. Nothing is approved until you approve it."
+      >
+        <Fields>
+          <Field id="nifty-calendar-file" label="Holiday circular (PDF or CSV)">
+            <Input
+              id="nifty-calendar-file"
+              type="file"
+              accept=".pdf,.csv,application/pdf,text/csv"
+              onChange={choose}
+            />
+          </Field>
+          <Field id="nifty-calendar-year" label="Calendar year (optional)">
+            <Input
+              id="nifty-calendar-year"
+              inputMode="numeric"
+              placeholder="Read from the document"
+              value={year}
+              onChange={(event) => setYear(event.target.value.trim())}
+            />
+          </Field>
+        </Fields>
+        <Button disabled={!file || upload.isPending} onClick={submit}>
+          <Upload className="h-4 w-4" aria-hidden />
+          {upload.isPending ? 'Uploading...' : 'Upload calendar'}
+        </Button>
+        {fileError && <Failure>{fileError}</Failure>}
+        {upload.error && <Failure error={upload.error} />}
+        {upload.isSuccess && <Status>Draft created. Review it below before you approve it.</Status>}
+      </Section>
+      <Section title="Calendars">
         {versions.isPending ? (
-          <output>Loading calendar versions…</output>
+          <Loading label="Loading calendars" />
         ) : versions.error ? (
-          <p role="alert">{versions.error.message}</p>
-        ) : !rows.length ? (
-          <p className="nifty-empty">No calendar uploaded yet.</p>
+          <Failure error={versions.error} onRetry={() => versions.refetch()} />
         ) : (
           <>
-            <div className="nifty-table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Version</th>
-                    <th>Year</th>
-                    <th>Segment</th>
-                    <th>Status</th>
-                    <th>Holidays</th>
-                    <th>Issues</th>
-                    <th>Source</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <tr key={row.id} aria-selected={row.id === current?.id}>
-                      <td>
-                        <Button size="sm" variant="ghost" onClick={() => setSelected(row.id)}>
-                          View {row.id}
-                        </Button>
-                      </td>
-                      <td>{row.year}</td>
-                      <td>{row.segment}</td>
-                      <td>
-                        <Badge variant={statusVariant(row.status)}>{row.status}</Badge>
-                      </td>
-                      <td>{row.entries.length}</td>
-                      <td>{row.issues.length}</td>
-                      <td>{row.source_filename}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              label="Calendars"
+              empty="No calendar uploaded yet."
+              rows={rows}
+              rowKey={(row) => row.id}
+              selected={(row) => row.id === current?.id}
+              columns={[
+                { header: 'Year', cell: (row) => String(row.year) },
+                { header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
+                {
+                  header: 'Holidays',
+                  numeric: true,
+                  cell: (row) => quantity(row.entries.length),
+                },
+                { header: 'Issues', numeric: true, cell: (row) => quantity(row.issues.length) },
+                { header: 'Uploaded (IST)', cell: (row) => istDay(row.created_at) },
+                { header: 'File', wrap: true, cell: (row) => row.source_filename },
+                {
+                  header: 'View',
+                  hideHeader: true,
+                  cell: (row) => (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`View ${row.year} calendar from ${row.source_filename}, ${codeLabel(row.status).toLowerCase()}`}
+                      onClick={() => setSelected(row.id)}
+                    >
+                      View
+                    </Button>
+                  ),
+                },
+              ]}
+            />
             {current && <VersionDetail key={current.id} version={current} />}
           </>
         )}
-      </Panel>
+      </Section>
     </>
   )
 }

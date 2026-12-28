@@ -9,6 +9,7 @@ from pypdf import PdfReader
 from sqlalchemy import event, select
 
 from database.nifty_algo_db import NiftyOrder, NiftyShadowPosition, NiftyTrade
+from services.nifty_algo.report_pdf import pnl
 from test.test_nifty_algo_analytics_integration import round_trip
 from test.test_nifty_algo_paper_executor import NOW, USER
 from test.test_nifty_algo_safety_center import client as client
@@ -107,8 +108,8 @@ def test_comparative_routes_ownership_validation_and_pdf_reconcile(client, store
     assert pdf.status_code == 200 and pdf.mimetype == "application/pdf"
     assert "no-store" in pdf.headers["Cache-Control"]
     text = " ".join(p.extract_text() for p in PdfReader(BytesIO(pdf.data)).pages)
-    assert "Recorded execution quality" in text and "PAPER" in text
-    assert str(trade["net"]).rstrip("0").rstrip(".") in text
+    assert "Sandbox fill quality" in text and "PAPER" not in text and "total_net" not in text
+    assert pnl(trade["net"]) in text
     assert client.get(url + "&side=OTM").status_code == 400
     assert client.get(url + "&user=someone-else").status_code == 400
 

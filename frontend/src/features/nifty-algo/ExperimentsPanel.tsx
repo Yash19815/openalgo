@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
+  type DataRecord,
   defineExperiment,
   type ExperimentDefinition,
   type ExperimentRequest,
@@ -12,10 +13,82 @@ import {
   type ResearchRecording,
   readNifty,
 } from './api'
-import { Facts, Panel } from './parts'
+import { dateTimeSeconds, istInstant, madeAt, quantity } from './format'
+import { settingRows } from './KeySettings'
+import { codeLabel } from './labels'
+import {
+  Check,
+  Choice,
+  DataTable,
+  DetailList,
+  Empty,
+  Failure,
+  Field,
+  Fields,
+  Loading,
+  Note,
+  Section,
+  Status,
+  Subsection,
+  When,
+} from './parts'
 
 const recordingKey = [...niftyKeys.all, 'research/recordings']
 const experimentKey = [...niftyKeys.all, 'research/experiments']
+
+const recordingName = (row: { id: string; starts_at?: string }) =>
+  madeAt('Recording', row.id, row.starts_at)
+export const experimentName = (row: { id: string; created_at?: string }) =>
+  madeAt('Experiment', row.id, row.created_at)
+
+interface Frozen {
+  configuration?: DataRecord
+  dataset?: { id?: string; starts_at?: string; count?: number; recordings?: Recorded[] }
+  splits?: { kind: string; start: string; end: string }[]
+}
+interface Recorded {
+  id: string
+  starts_at?: string
+  count?: number
+}
+
+/** What a saved experiment fixed: the recordings, the periods and the settings. */
+function Definition({ definition }: { definition: ExperimentDefinition }) {
+  const { configuration, dataset, splits = [] } = definition.snapshot as unknown as Frozen
+  const recordings = dataset?.recordings ?? (dataset?.id ? [dataset as Recorded] : [])
+  return (
+    <Subsection
+      title={experimentName(definition)}
+      note="Saved, not run. No profit or loss was worked out and no active settings changed."
+    >
+      <DetailList
+        rows={recordings.map((row) => [
+          recordingName(row),
+          row.count === undefined ? 'Unavailable' : `${quantity(row.count)} observations`,
+        ])}
+      />
+      <DataTable
+        label="Experiment periods"
+        empty="No periods were recorded."
+        rows={splits}
+        rowKey={(row) => row.kind}
+        columns={[
+          { header: 'Period', cell: (row) => codeLabel(row.kind) },
+          { header: 'From (IST)', cell: (row) => <When at={row.start} seconds /> },
+          { header: 'To, not included (IST)', cell: (row) => <When at={row.end} seconds /> },
+        ]}
+      />
+      {configuration && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium">Settings used</summary>
+          <div className="mt-3">
+            <DetailList rows={settingRows(configuration)} />
+          </div>
+        </details>
+      )}
+    </Subsection>
+  )
+}
 
 export function ExperimentsPanel() {
   const client = useQueryClient()
@@ -70,8 +143,8 @@ export function ExperimentsPanel() {
       current.ends_at !== source.ends_at ||
       current.sealed_at !== source.sealed_at ||
       current.configuration_id !== source.configuration_id)
-  const trainTime = Date.parse(`${train}Z`)
-  const validationTime = Date.parse(`${validation}Z`)
+  const trainTime = Date.parse(istInstant(train) ?? '')
+  const validationTime = Date.parse(istInstant(validation) ?? '')
   const end = Math.min(Date.parse(source?.ends_at ?? ''), Date.parse(source?.sealed_at ?? ''))
   const splitsValid =
     !!source &&
@@ -109,14 +182,23 @@ export function ExperimentsPanel() {
   }
 
   return (
-    <Panel title="Experiment definitions">
-      <p className="nifty-muted">
-        Freeze a sealed recording and research settings without changing active strategy settings.
-        No replay runs or performance results are available. Quote evidence does not authenticate
-        provenance or support options execution simulation.
-      </p>
+    <Section
+      title="Experiments"
+      description="An experiment fixes a sealed recording, its periods and the settings to test. Saving one does not run it or change the settings the strategy trades with."
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy || refreshing}
+          onClick={refresh}
+        >
+          Refresh experiments
+        </Button>
+      }
+    >
       <form
-        className="nifty-form"
+        className="space-y-6 rounded-md border p-4"
         aria-label="New experiment definition"
         aria-busy={busy}
         onSubmit={(event) => {
@@ -136,210 +218,178 @@ export function ExperimentsPanel() {
           })
         }}
       >
-        <label htmlFor="nifty-experiment-source">Sealed recording</label>
-        <select
-          id="nifty-experiment-source"
-          className="nifty-select w-full min-w-0"
-          value={source?.id ?? ''}
-          required
-          disabled={busy || !recordings}
-          onChange={(event) => {
-            setSource(choices.find((item) => item.id === event.target.value) ?? null)
-            setConsent(false)
-          }}
+        <Fields>
+          <Field id="nifty-experiment-source" label="Sealed recording">
+            <Choice
+              id="nifty-experiment-source"
+              value={source?.id ?? ''}
+              placeholder="Choose a recording"
+              disabled={busy || !recordings || !choices.length}
+              options={choices.map((item) => [
+                item.id,
+                `${recordingName(item)}, ${quantity(item.count)} observations`,
+              ])}
+              onChange={(id) => {
+                setSource(choices.find((item) => item.id === id) ?? null)
+                setConsent(false)
+              }}
+            />
+          </Field>
+        </Fields>
+        {sources.isPending ? (
+          <Loading label="Loading recordings" rows={1} />
+        ) : !recordings ? (
+          <Failure>Recordings unavailable. Refresh before you save an experiment.</Failure>
+        ) : !choices.length ? (
+          <Empty>No sealed recordings with saved observations. Seal a recording first.</Empty>
+        ) : null}
+        <Subsection
+          title="Periods"
+          note={
+            source
+              ? `Training begins at ${dateTimeSeconds(source.starts_at)} and the test period ends at ${
+                  Number.isFinite(end)
+                    ? dateTimeSeconds(new Date(end).toISOString())
+                    : 'Unavailable'
+                } (IST).`
+              : 'Training begins with the recording. Validation follows it, and the test period runs to the end of the recording.'
+          }
         >
-          <option value="">Choose sealed evidence</option>
-          {choices.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.id} ({item.count} observations)
-            </option>
-          ))}
-        </select>
-        <p id="nifty-experiment-splits" className="nifty-muted">
-          Enter UTC times. Train starts at the recording start. Validation starts at train end. Test
-          starts at validation end and ends at the earlier of seal time or recording end. Each
-          interval includes its start and excludes its end. Coverage is not guaranteed.
-        </p>
-        <label htmlFor="nifty-experiment-train">Train ends (UTC)</label>
-        <Input
-          id="nifty-experiment-train"
-          type="datetime-local"
-          step={1}
-          required
-          aria-describedby="nifty-experiment-splits"
-          aria-invalid={train !== '' && validation !== '' && !splitsValid}
-          value={train}
-          disabled={busy}
-          onChange={(event) => setTrain(event.target.value)}
-        />
-        <label htmlFor="nifty-experiment-validation">Validation ends (UTC)</label>
-        <Input
-          id="nifty-experiment-validation"
-          type="datetime-local"
-          step={1}
-          required
-          aria-describedby="nifty-experiment-splits"
-          aria-invalid={train !== '' && validation !== '' && !splitsValid}
-          value={validation}
-          disabled={busy}
-          onChange={(event) => setValidation(event.target.value)}
-        />
-        <p id="nifty-experiment-settings" className="nifty-muted">
-          Optional overrides affect this definition only. Blank fields and all other settings use
-          the recording's frozen configuration, not current active settings.
-        </p>
-        <label htmlFor="nifty-experiment-adx">Research ADX minimum (optional)</label>
-        <Input
-          id="nifty-experiment-adx"
-          type="number"
-          min={0}
-          max={100}
-          step="any"
-          aria-describedby="nifty-experiment-settings"
-          aria-invalid={!settingsValid}
-          value={adx}
-          disabled={busy}
-          onChange={(event) => setAdx(event.target.value)}
-        />
-        <label htmlFor="nifty-experiment-atr">Research ATR period (optional)</label>
-        <Input
-          id="nifty-experiment-atr"
-          type="number"
-          min={2}
-          max={100}
-          step={1}
-          aria-describedby="nifty-experiment-settings"
-          aria-invalid={!settingsValid}
-          value={atr}
-          disabled={busy}
-          onChange={(event) => setAtr(event.target.value)}
-        />
-        <label htmlFor="nifty-experiment-factor">Research SuperTrend factor (optional)</label>
-        <Input
-          id="nifty-experiment-factor"
-          type="number"
-          min={0}
-          max={10}
-          step="any"
-          aria-describedby="nifty-experiment-settings"
-          aria-invalid={!settingsValid}
-          value={factor}
-          disabled={busy}
-          onChange={(event) => setFactor(event.target.value)}
-        />
-        <label className="nifty-mode-row">
-          <input
-            type="checkbox"
-            checked={consent}
-            disabled={busy}
-            onChange={(event) => setConsent(event.target.checked)}
-          />
-          I understand this saves an immutable definition only, not a backtest or trading action.
-        </label>
-        <p id="nifty-experiment-readiness" className="nifty-muted">
-          Choose sealed evidence, set ordered times within its window and confirm to save.
-          Definitions cannot be edited. Limit: 50 per owner.
-        </p>
-        <Button type="submit" disabled={!canDefine} aria-describedby="nifty-experiment-readiness">
-          {busy ? 'Saving definition...' : 'Define experiment'}
-        </Button>
-      </form>
-      {source && (
-        <Facts
-          rows={[
-            ['Reviewed observation count', source.count],
-            ['Recording starts (UTC)', source.starts_at],
-            ['Test ends (UTC)', Number.isFinite(end) ? new Date(end).toISOString() : 'Unavailable'],
-            [
-              'Reviewed evidence SHA-256',
-              <code key="source-hash" className="break-all">
-                {source.content_sha256}
-              </code>,
-            ],
-          ]}
-        />
-      )}
-      {changed && (
-        <p role="alert">Selected recording changed. Choose evidence again before saving.</p>
-      )}
-      {creation.isSuccess && (
-        <output>Experiment definition saved. No active settings changed.</output>
-      )}
-      {creation.isError && (
-        <p role="alert">
-          Definition not confirmed; it may already be saved. Refresh and inspect saved definitions
-          before trying again. Check sealed evidence, ordered times and research settings.
-        </p>
-      )}
-      <Button type="button" variant="outline" disabled={busy || refreshing} onClick={refresh}>
-        Refresh experiments
-      </Button>
-      {sources.isPending ? (
-        <output>Loading sealed recordings...</output>
-      ) : !recordings ? (
-        <p role="alert">Recordings unavailable. Refresh before defining an experiment.</p>
-      ) : !choices.length ? (
-        <p>No sealed recordings with saved observations.</p>
-      ) : null}
-      {listing.isPending ? (
-        <output>Loading experiment definitions...</output>
-      ) : !experiments ? (
-        <p role="alert">Experiment list unavailable. Refresh before defining an experiment.</p>
-      ) : (
-        <>
-          {!experiments.length && <p className="nifty-empty">No experiment definitions saved.</p>}
-          {experiments.length >= 50 && <output>Experiment definition limit reached.</output>}
-          <ul aria-label="Saved experiment definitions" className="nifty-codes">
-            {experiments.map((item) => (
-              <li key={item.id}>
-                <h3 className="nifty-subhead break-all">{item.id}</h3>
-                <p>Defined only, not run. Saved {item.created_at}.</p>
-                <Button
-                  type="button"
-                  variant="outline"
+          <Fields>
+            {(
+              [
+                ['nifty-experiment-train', 'Training end (IST)', train, setTrain],
+                ['nifty-experiment-validation', 'Validation end (IST)', validation, setValidation],
+              ] as const
+            ).map(([id, label, value, change]) => (
+              <Field key={id} id={id} label={label}>
+                <Input
+                  id={id}
+                  type="datetime-local"
+                  step={1}
+                  required
+                  aria-invalid={train !== '' && validation !== '' && !splitsValid}
+                  value={value}
                   disabled={busy}
-                  aria-label={`Inspect experiment ${item.id}`}
-                  onClick={() => setDetailId(item.id)}
-                >
-                  Inspect definition
-                </Button>
-              </li>
+                  onChange={(event) => change(event.target.value)}
+                />
+              </Field>
             ))}
-          </ul>
-        </>
-      )}
-      {detailId &&
-        (detail.isPending ? (
-          <output>Loading saved definition...</output>
-        ) : !inspected ? (
-          <p role="alert">
-            Saved definition unavailable or failed verification. Refresh before reviewing it.
-          </p>
+          </Fields>
+          {source && train !== '' && validation !== '' && !splitsValid && (
+            <p className="text-xs text-destructive">
+              The training end must come first, and both must fall inside the recording.
+            </p>
+          )}
+        </Subsection>
+        <Subsection
+          title="Settings to test"
+          note="Leave a box empty to use the value the recording was made with."
+        >
+          <Fields>
+            {(
+              [
+                ['nifty-experiment-adx', 'Minimum ADX', 0, 100, 'any', adx, setAdx],
+                ['nifty-experiment-atr', 'SuperTrend length', 2, 100, 1, atr, setAtr],
+                ['nifty-experiment-factor', 'SuperTrend factor', 0, 10, 'any', factor, setFactor],
+              ] as const
+            ).map(([id, label, min, max, step, value, change]) => (
+              <Field
+                key={id}
+                id={id}
+                label={label}
+                help={min === 0 && max === 10 ? 'Above 0, up to 10.' : `From ${min} to ${max}.`}
+              >
+                <Input
+                  id={id}
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={step}
+                  placeholder="As recorded"
+                  aria-describedby={`${id}-help`}
+                  aria-invalid={!settingsValid}
+                  value={value}
+                  disabled={busy}
+                  onChange={(event) => change(event.target.value)}
+                />
+              </Field>
+            ))}
+          </Fields>
+        </Subsection>
+        <Check
+          id="nifty-experiment-consent"
+          label="I understand this only saves the experiment. It does not run a backtest or place orders, and it cannot be edited later."
+          checked={consent}
+          disabled={busy}
+          onChange={setConsent}
+        />
+        <Button type="submit" disabled={!canDefine}>
+          {busy ? 'Saving...' : 'Save experiment'}
+        </Button>
+        {changed && <Failure>Selected recording changed. Choose it again before you save.</Failure>}
+        {creation.isSuccess && <Status>Experiment saved. No active settings changed.</Status>}
+        {creation.isError && (
+          <Failure>
+            The experiment may already be saved. Refresh experiments and check the list before you
+            try again.
+          </Failure>
+        )}
+      </form>
+      <Subsection title="Saved experiments">
+        {listing.isPending ? (
+          <Loading label="Loading experiments" />
+        ) : !experiments ? (
+          <Failure>Experiment list unavailable. Refresh before you save an experiment.</Failure>
         ) : (
-          <div>
-            <h3 className="nifty-subhead">Saved experiment details</h3>
-            <Facts
-              rows={[
-                ['Experiment', inspected.id],
-                ['Status', 'Defined only; not run'],
-                ['Execution eligible', 'No'],
-                [
-                  'Snapshot SHA-256',
-                  <code key="snapshot-hash" className="break-all">
-                    {inspected.sha256}
-                  </code>,
-                ],
+          <>
+            {experiments.length >= 50 && (
+              <Note>You have saved 50 experiments, which is the most allowed.</Note>
+            )}
+            <DataTable<ExperimentSummary>
+              label="Saved experiments"
+              empty="No experiments saved yet."
+              rows={experiments}
+              rowKey={(row) => row.id}
+              selected={(row) => row.id === detailId}
+              columns={[
+                { header: 'Experiment (IST)', cell: experimentName },
+                {
+                  header: 'Type',
+                  cell: (row) => (row.execution_bundle ? 'Rule comparison' : 'Single recording'),
+                },
+                {
+                  header: 'View',
+                  hideHeader: true,
+                  cell: (row) => (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={`View ${experimentName(row)}`}
+                      onClick={() => setDetailId(row.id)}
+                    >
+                      View
+                    </Button>
+                  ),
+                },
               ]}
             />
-            <p className="nifty-muted">No performance calculated. No active settings changed.</p>
-            <details>
-              <summary>Frozen research snapshot</summary>
-              <pre className="whitespace-pre-wrap break-all text-xs">
-                {JSON.stringify(inspected.snapshot, null, 2)}
-              </pre>
-            </details>
-          </div>
+          </>
+        )}
+      </Subsection>
+      {detailId &&
+        (detail.isPending ? (
+          <Loading label="Loading experiment" />
+        ) : !inspected ? (
+          <Failure>
+            This experiment is unavailable or did not pass its data check. Refresh before you use
+            it.
+          </Failure>
+        ) : (
+          <Definition definition={inspected} />
         ))}
-    </Panel>
+    </Section>
   )
 }

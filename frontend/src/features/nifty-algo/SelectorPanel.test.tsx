@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { SelectorPanel } from './SelectorPanel'
+import { choose } from './testing'
 
 const api = vi.hoisted(() => ({ read: vi.fn() }))
 vi.mock('./api', () => ({
@@ -89,11 +90,14 @@ it('shows ranked identities and rejection evidence without order controls or inv
     await screen.findByRole('heading', { name: 'Smart contract selector' })
   ).toBeInTheDocument()
   expect(await screen.findByText(/OFFLINE_ATM/)).toBeInTheDocument()
-  expect(screen.getByText('QUOTE_UNAVAILABLE')).toBeInTheDocument()
-  expect(screen.getByText(/Rank 1/)).toHaveTextContent('OFFLINE_ITM')
+  const [, rejected, first] = screen.getAllByRole('row')
+  expect(within(rejected).getByText('Rejected')).toBeInTheDocument()
+  expect(within(rejected).getByRole('list', { name: /OFFLINE_ATM/ })).toBeInTheDocument()
+  expect(within(first).getAllByRole('cell')[0]).toHaveTextContent('1')
+  expect(first).toHaveTextContent('OFFLINE_ITM')
+  expect(within(first).getByText('164.00 / 165.00')).toBeInTheDocument()
   expect(screen.getByText('No quote recorded.')).toBeInTheDocument()
-  expect(screen.getByText('OFFLINE_TEST')).toBeInTheDocument()
-  expect(screen.getByText(/2 metadata rows omitted/)).toBeInTheDocument()
+  expect(screen.getByText(/2 more contracts were checked and are omitted/)).toBeInTheDocument()
   expect(screen.getByText(/does not authorize an order/)).toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: /buy|sell|trade|resume|live/i })
@@ -103,8 +107,8 @@ it('shows ranked identities and rejection evidence without order controls or inv
 it('shows empty evidence honestly', async () => {
   api.read.mockResolvedValue(null)
   renderPanel()
-  expect(await screen.findByText(/No recorded contract assessment/)).toBeInTheDocument()
-  expect(screen.queryByText(/Rank 1/)).not.toBeInTheDocument()
+  expect(await screen.findByText(/No contract choice has been recorded/)).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
 })
 
 it('shows durable refusal reasons without inventing spot, expiry or candidate evidence', async () => {
@@ -123,15 +127,14 @@ it('shows durable refusal reasons without inventing spot, expiry or candidate ev
     },
   })
   renderPanel()
-  expect(await screen.findByText('SPOT_REFERENCE_UNAVAILABLE')).toBeInTheDocument()
   expect(
-    screen.getByText(
+    await screen.findByText(
       'Fresh NIFTY spot is unavailable. Check the market feed before the next assessment.'
     )
   ).toBeInTheDocument()
   expect(screen.getAllByText('Unavailable')).toHaveLength(3)
-  expect(screen.getByText(/No contract passed selector gates/)).toBeInTheDocument()
-  expect(screen.queryByText(/Rank 1/)).not.toBeInTheDocument()
+  expect(screen.getByText(/No contract passed the selector checks/)).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
 })
 
 it('keeps Paper and Shadow query data separate', async () => {
@@ -140,8 +143,8 @@ it('keeps Paper and Shadow query data separate', async () => {
   )
   renderPanel()
   await screen.findByText(/OFFLINE_ATM/)
-  fireEvent.change(screen.getByLabelText('Selector evidence mode'), { target: { value: 'SHADOW' } })
-  expect(await screen.findByText(/No recorded contract assessment/)).toBeInTheDocument()
+  await choose('Show choices for', 'Shadow')
+  expect(await screen.findByText(/No contract choice has been recorded/)).toBeInTheDocument()
   expect(screen.queryByText(/OFFLINE_ATM/)).not.toBeInTheDocument()
   expect(api.read).toHaveBeenCalledWith('selector?mode=SHADOW')
 })
@@ -153,13 +156,13 @@ it('replaces cached evidence with a visible error after a failed refresh', async
   await client.invalidateQueries({ queryKey: ['nifty-algo'] })
   expect(await screen.findByRole('alert')).toHaveTextContent('Selector unavailable')
   expect(screen.queryByText(/OFFLINE_ATM/)).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Reload selector evidence' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Reload contract choices' }))
   await waitFor(() => expect(api.read.mock.calls.length).toBeGreaterThan(2))
 })
 
 it('shows a pending read without claiming a selection', () => {
   api.read.mockReturnValue(new Promise(() => {}))
   renderPanel()
-  expect(screen.getByRole('status')).toHaveTextContent('Loading selector evidence')
-  expect(screen.queryByText(/Rank 1/)).not.toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent('Loading contract choices')
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
 })

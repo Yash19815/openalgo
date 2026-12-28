@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ComparativeAnalytics } from './ComparativeAnalytics'
+import { choose } from './testing'
 
 const api = vi.hoisted(() => ({ read: vi.fn(), pdf: vi.fn() }))
 vi.mock('./api', () => ({
@@ -40,21 +41,23 @@ beforeEach(() => {
 
 it('shows unavailable Shadow results instead of zeros and keeps mirrors non-additive', async () => {
   mount()
-  const table = await screen.findByRole('table', { name: 'PAPER and Shadow results' })
-  expect(within(table).getAllByText('80').length).toBeGreaterThan(0)
-  const shadow = within(table).getByText('Independent hypothetical Shadow').closest('tr')
+  const table = await screen.findByRole('table', { name: 'Sandbox and shadow results' })
+  expect(within(table).getAllByText('+80.00').length).toBeGreaterThan(0)
+  const shadow = within(table).getByText('Independent shadow (hypothetical)').closest('tr')
   expect(shadow).not.toBeNull()
   expect(within(shadow as HTMLElement).getAllByText('Unavailable')).toHaveLength(5)
-  expect(screen.getByText('Mirror #7: -999; non-additive')).toBeInTheDocument()
-  expect(screen.getByText(/never added to PAPER/i)).toBeInTheDocument()
-  expect(screen.getByText('No supported suggestion in this sample.')).toBeInTheDocument()
+  const mirrors = screen.getByRole('table', { name: 'Mirror trades' })
+  expect(within(mirrors).getByText('-999.00')).toBeInTheDocument()
+  expect(within(mirrors).getByText(/not added to totals/)).toBeInTheDocument()
+  expect(screen.getByText(/never added to the sandbox total/i)).toBeInTheDocument()
+  expect(screen.getByText('No suggestion is supported by these trades.')).toBeInTheDocument()
 })
 
 it('sends the period and validated filters only through the query string', async () => {
   mount()
-  await screen.findByRole('table', { name: 'PAPER and Shadow results' })
+  await screen.findByRole('table', { name: 'Sandbox and shadow results' })
   expect(api.read).toHaveBeenCalledWith('analytics/comparison?start=2026-11-19&end=2026-11-20')
-  fireEvent.change(screen.getByLabelText('Option type'), { target: { value: 'PE' } })
+  await choose('Option type', 'Put (PE)')
   await waitFor(() =>
     expect(api.read).toHaveBeenCalledWith(
       'analytics/comparison?start=2026-11-19&end=2026-11-20&side=PE'

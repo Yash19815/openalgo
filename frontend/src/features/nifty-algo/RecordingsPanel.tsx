@@ -10,11 +10,31 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { createRecording, niftyKeys, type RecordingList, readNifty, sealRecording } from './api'
-import { describeError } from './errors'
-import { Facts, Panel } from './parts'
+import {
+  createRecording,
+  niftyKeys,
+  type RecordingList,
+  type ResearchRecording,
+  readNifty,
+  sealRecording,
+} from './api'
+import { dateTime, madeAt, quantity } from './format'
+import { Check, DataTable, Failure, Field, Fields, Loading, Section, Status, When } from './parts'
 
 const recordingKey = [...niftyKeys.all, 'research/recordings']
+
+const name = (row: ResearchRecording) => madeAt('Recording', row.id, row.starts_at)
+
+function windowLabel(row: ResearchRecording) {
+  if (row.status === 'SEALED') return 'Sealed'
+  if (row.count >= row.max_observations) return 'Full'
+  return Date.parse(row.ends_at) <= Date.now() ? 'Time is up' : 'Open'
+}
+
+function captureLabel({ capture }: ResearchRecording) {
+  if (!capture) return 'Off'
+  return capture.scope ? `${quantity(capture.scope.instruments.length)} instruments` : 'Not begun'
+}
 
 export function RecordingsPanel() {
   const client = useQueryClient()
@@ -59,13 +79,28 @@ export function RecordingsPanel() {
     !selected || selected.status !== 'RECORDING' || selected.count !== confirmation?.expected_count
   const unavailable = query.isError || !items
   return (
-    <Panel title="Research recordings">
-      <p ref={introduction} tabIndex={-1} className="nifty-muted">
-        Quote evidence only. Recordings never authorize execution or change the paper strategy.
-        Creating a recording does not start a runner, connect a feed, or subscribe to instruments.
+    <Section
+      title="Recordings"
+      description="A recording saves market quotes for later research. It never places orders, changes the strategy or opens a market data connection."
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || query.isFetching}
+          onClick={async () => {
+            const result = await query.refetch()
+            if (!result.isError) creation.reset()
+          }}
+        >
+          Refresh recordings
+        </Button>
+      }
+    >
+      <p ref={introduction} tabIndex={-1} className="sr-only">
+        Recordings
       </p>
       <form
-        className="nifty-form"
+        className="space-y-4 rounded-md border p-4"
         aria-label="New research recording"
         aria-busy={creation.isPending}
         onSubmit={(event) => {
@@ -78,161 +113,121 @@ export function RecordingsPanel() {
           })
         }}
       >
-        <label htmlFor="nifty-recording-duration">Duration (minutes, 1-1440)</label>
-        <Input
-          id="nifty-recording-duration"
-          type="number"
-          min={1}
-          max={1440}
-          step={1}
-          required
-          value={Number.isNaN(duration) ? '' : duration}
-          disabled={busy}
-          onChange={(event) => setDuration(event.target.valueAsNumber)}
-        />
-        <label htmlFor="nifty-recording-maximum">Observation limit (1-10000)</label>
-        <Input
-          id="nifty-recording-maximum"
-          type="number"
-          min={1}
-          max={10000}
-          step={1}
-          required
-          value={Number.isNaN(maximum) ? '' : maximum}
-          disabled={busy}
-          onChange={(event) => setMaximum(event.target.valueAsNumber)}
-        />
-        <label className="nifty-mode-row">
-          <input
-            type="checkbox"
+        <Fields>
+          <Field id="nifty-recording-duration" label="Length in minutes" help="From 1 to 1,440.">
+            <Input
+              id="nifty-recording-duration"
+              type="number"
+              min={1}
+              max={1440}
+              step={1}
+              required
+              value={Number.isNaN(duration) ? '' : duration}
+              disabled={busy}
+              onChange={(event) => setDuration(event.target.valueAsNumber)}
+            />
+          </Field>
+          <Field
+            id="nifty-recording-maximum"
+            label="Most observations to save"
+            help="From 1 to 10,000."
+          >
+            <Input
+              id="nifty-recording-maximum"
+              type="number"
+              min={1}
+              max={10000}
+              step={1}
+              required
+              value={Number.isNaN(maximum) ? '' : maximum}
+              disabled={busy}
+              onChange={(event) => setMaximum(event.target.valueAsNumber)}
+            />
+          </Field>
+        </Fields>
+        <div className="space-y-1">
+          <Check
+            id="nifty-recording-native"
+            label="Save quotes from the running strategy"
             checked={native}
             disabled={busy}
-            aria-describedby="nifty-capture-help"
-            onChange={(event) => setNative(event.target.checked)}
+            describedBy="nifty-capture-help"
+            onChange={setNative}
           />
-          Request native cache capture
-        </label>
-        <p id="nifty-capture-help" className="nifty-muted">
-          Opt-in only. Requires an already attached, verified native feed and current runner
-          ownership. Missing or rejected samples leave gaps; no connection is created here.
-        </p>
-        <label className="nifty-mode-row">
-          <input
-            type="checkbox"
-            checked={consent}
-            disabled={busy}
-            required
-            onChange={(event) => setConsent(event.target.checked)}
-          />
-          I confirm this recording is research-only.
-        </label>
+          <p id="nifty-capture-help" className="pl-6 text-xs text-muted-foreground">
+            Needs the strategy monitor to be running with a healthy feed. Missed quotes leave gaps.
+          </p>
+        </div>
+        <Check
+          id="nifty-recording-consent"
+          label="I confirm this recording is for research only."
+          checked={consent}
+          disabled={busy}
+          onChange={setConsent}
+        />
         <Button
           type="submit"
           disabled={busy || creation.isError || unavailable || !consent || !valid}
         >
-          Create research recording
+          {creation.isPending ? 'Creating...' : 'Create recording'}
         </Button>
+        {creation.isSuccess && <Status>Recording created.</Status>}
+        {creation.error && (
+          <Failure error={creation.error}>
+            The recording may or may not exist. Refresh recordings before you try again.
+          </Failure>
+        )}
       </form>
-      {creation.isPending && (
-        <output>Creating recording. Controls are temporarily disabled.</output>
-      )}
-      {creation.isSuccess && (
-        <output>Research recording created. Execution remains disabled.</output>
-      )}
-      {creation.error && (
-        <p role="alert">
-          {describeError(creation.error).message}. The result may be unknown. Refresh recordings
-          before trying again; creation is not retried automatically.
-        </p>
-      )}
-      <Button
-        variant="outline"
-        disabled={busy || query.isFetching}
-        onClick={async () => {
-          const result = await query.refetch()
-          if (!result.isError) creation.reset()
-        }}
-      >
-        Refresh recordings
-      </Button>
       {query.isPending ? (
-        <output>Loading research recordings...</output>
+        <Loading label="Loading recordings" />
       ) : unavailable ? (
-        <p role="alert">Recordings unavailable. Refresh before taking action.</p>
+        <Failure>Recordings unavailable. Refresh them before you do anything else.</Failure>
       ) : (
-        <>
-          <p className="nifty-muted">
-            {query.data?.capture_status === 'NATIVE_CAPTURE_REQUESTED'
-              ? 'Native capture requested for at least one recording.'
-              : 'No native capture requested in this list.'}{' '}
-            Request presence is not feed health or complete coverage.
-          </p>
-          {!items.length && <p className="nifty-empty">No research recordings.</p>}
-          <ul aria-label="Research recordings" className="nifty-codes">
-            {items.map((item) => (
-              <li key={item.id}>
-                <h3 className="nifty-subhead break-all">{item.id}</h3>
-                <Facts
-                  rows={[
-                    ['Storage status', item.status],
-                    ['Saved observations', `${item.count} / ${item.max_observations}`],
-                    [
-                      'Capture window',
-                      item.status === 'SEALED'
-                        ? 'Sealed; no further capture'
-                        : item.count >= item.max_observations
-                          ? 'Observation limit reached'
-                          : Date.parse(item.ends_at) <= Date.now()
-                            ? 'Window ended'
-                            : 'Open window; samples not guaranteed',
-                    ],
-                    ['Window starts (UTC)', item.starts_at],
-                    ['Window ends (UTC)', item.ends_at],
-                    ['Last saved availability (UTC)', item.last_available_at ?? 'No samples saved'],
-                    [
-                      'Native scope',
-                      item.capture
-                        ? item.capture.scope
-                          ? `${item.capture.scope.instruments.length} frozen instruments`
-                          : 'Requested; scope not frozen'
-                        : 'Not requested',
-                    ],
-                    [
-                      'Scope SHA-256',
-                      <code className="break-all" key="scope">
-                        {item.capture?.scope_sha256 ?? 'Unavailable'}
-                      </code>,
-                    ],
-                    [
-                      'Content SHA-256',
-                      <code className="break-all" key="content">
-                        {item.content_sha256}
-                      </code>,
-                    ],
-                  ]}
-                />
-                <p className="nifty-muted">
-                  Research only. Provenance is not authenticated. Quote evidence does not prove
-                  tradable coverage or achievable fills.
-                </p>
-                {item.status === 'RECORDING' && (
+        <DataTable<ResearchRecording>
+          label="Recordings"
+          empty="No recordings yet."
+          rows={items}
+          rowKey={(row) => row.id}
+          columns={[
+            { header: 'Recording (IST)', cell: name },
+            { header: 'Ends (IST)', cell: (row) => dateTime(row.ends_at) },
+            { header: 'Status', cell: windowLabel },
+            {
+              header: 'Observations',
+              numeric: true,
+              cell: (row) => `${quantity(row.count)} / ${quantity(row.max_observations)}`,
+            },
+            {
+              header: 'Last saved (IST)',
+              cell: (row) => (
+                <When at={row.last_available_at} missing="Nothing saved yet" seconds />
+              ),
+            },
+            { header: 'Strategy quotes', cell: captureLabel },
+            {
+              header: 'Seal',
+              hideHeader: true,
+              cell: (row) =>
+                row.status === 'RECORDING' ? (
                   <Button
                     variant="outline"
-                    aria-label={`Review seal for recording ${item.id}`}
+                    size="sm"
+                    aria-label={`Seal ${name(row)}`}
                     disabled={busy || query.isFetching}
                     onClick={(event) => {
                       reviewControl.current = event.currentTarget
                       sealing.reset()
-                      setConfirmation({ id: item.id, expected_count: item.count })
+                      setConfirmation({ id: row.id, expected_count: row.count })
                     }}
                   >
-                    Review seal
+                    Seal
                   </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
+                ) : (
+                  ''
+                ),
+            },
+          ]}
+        />
       )}
       <Dialog
         open={confirmation !== null}
@@ -252,20 +247,18 @@ export function RecordingsPanel() {
           }}
         >
           <DialogHeader>
-            <DialogTitle>Seal research recording?</DialogTitle>
-            <DialogDescription className="break-all">
-              Recording {confirmation?.id}, reviewed count {confirmation?.expected_count}. Sealing
-              permanently stops additions. It does not validate evidence or enable execution.
+            <DialogTitle>Seal this recording?</DialogTitle>
+            <DialogDescription>
+              {selected ? name(selected) : 'This recording'} holds{' '}
+              {quantity(confirmation?.expected_count)} observations. Sealing it stops new ones for
+              good, so it can be used in research. It does not check the data or place orders.
             </DialogDescription>
           </DialogHeader>
-          {changed && <p role="alert">Recording changed. Close and review the latest count.</p>}
+          {changed && <Failure>Recording changed. Close this and check the new count.</Failure>}
           {sealing.error && (
-            <p role="alert">
-              {describeError(sealing.error).message}. Close, refresh recordings, and review again.
-              This request is not retried automatically.
-            </p>
+            <Failure error={sealing.error}>Close this, refresh recordings and try again.</Failure>
           )}
-          {sealing.isPending && <output>Sealing recording. Please wait for the result.</output>}
+          {sealing.isPending && <Status>Sealing the recording...</Status>}
           <DialogFooter>
             <Button
               variant="outline"
@@ -280,11 +273,11 @@ export function RecordingsPanel() {
                 if (confirmation && !changed) sealing.mutate(confirmation)
               }}
             >
-              Confirm seal only
+              Seal recording
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Panel>
+    </Section>
   )
 }

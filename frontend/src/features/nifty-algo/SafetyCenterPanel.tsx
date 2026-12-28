@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -17,8 +16,19 @@ import {
   resolveSafetyIncident,
   type SafetyStatus,
 } from './api'
-import { describeError } from './errors'
-import { CodeList, Panel } from './parts'
+import { codeLabel } from './labels'
+import {
+  Empty,
+  Failure,
+  Loading,
+  Note,
+  Reasons,
+  Section,
+  Status,
+  StatusBadge,
+  Subsection,
+  When,
+} from './parts'
 
 export function SafetyCenterPanel() {
   const client = useQueryClient()
@@ -45,93 +55,105 @@ export function SafetyCenterPanel() {
   })
   const busy = acknowledge.isPending || resolution.isPending
   return (
-    <Panel title="Execution Safety Center">
-      <p ref={introduction} tabIndex={-1} className="nifty-muted">
-        Acknowledgement does not resolve an incident or resume trading. Protective exits remain
-        active. Live execution stays blocked.
+    <Section
+      title="Safety incidents"
+      description="A critical incident blocks new entries. Protective exits keep running."
+      actions={
+        query.data && Array.isArray(query.data.incidents) ? (
+          <StatusBadge
+            status={query.data.entry_blocked ? 'New entries blocked' : 'Entries not blocked'}
+            tone={query.data.entry_blocked ? 'destructive' : 'secondary'}
+          />
+        ) : undefined
+      }
+    >
+      <p
+        ref={introduction}
+        tabIndex={-1}
+        className="max-w-prose text-sm text-muted-foreground outline-none"
+      >
+        Acknowledging an incident does not resolve it or start entries again. After it is resolved,
+        entries stay paused until you start them.
       </p>
       {query.isPending ? (
-        <output>Loading safety observations...</output>
+        <Loading label="Loading safety incidents" />
       ) : query.error ? (
-        <p role="alert">{describeError(query.error).message}</p>
+        <Failure error={query.error} onRetry={() => query.refetch()} />
       ) : !query.data || !Array.isArray(query.data.incidents) ? (
-        <p role="alert">Safety observations unavailable. Reload before taking action.</p>
+        <Failure onRetry={() => query.refetch()} retrying={query.isFetching}>
+          Safety state unavailable. Reload it before you take any action.
+        </Failure>
       ) : (
         <>
-          <Badge variant={query.data.entry_blocked ? 'destructive' : 'secondary'}>
-            {query.data.entry_blocked ? 'New entries blocked' : 'No incident entry hold'}
-          </Badge>
-          <p className="nifty-muted">
-            Other entry gates still apply. Resolution rechecks fresh runner evidence and the
-            isolated paper ledger. Trading stays paused until a separate Start action.
-          </p>
-          <CodeList
-            codes={query.data.reasons}
-            label="Safety hold reasons"
-            empty="No incident hold reported."
-          />
-          {acknowledge.isPending && (
-            <output>Saving acknowledgement. Incident controls are temporarily disabled.</output>
+          {query.data.reasons.length > 0 && (
+            <Subsection title="Why entries are blocked">
+              <Reasons codes={query.data.reasons} label="Safety hold reasons" empty="" />
+            </Subsection>
           )}
-          {acknowledge.error && <p role="alert">{describeError(acknowledge.error).message}</p>}
-          {resolution.isPending && (
-            <output>Verifying paper recovery. Incident controls are disabled.</output>
-          )}
-          {resolution.error && !confirmation && (
-            <p role="alert">{describeError(resolution.error).message}</p>
-          )}
+          {acknowledge.isPending && <Status>Saving acknowledgement...</Status>}
+          {acknowledge.error && <Failure error={acknowledge.error} />}
+          {resolution.isPending && !confirmation && <Status>Checking recovery...</Status>}
+          {resolution.error && !confirmation && <Failure error={resolution.error} />}
           {query.data.incidents.length === 0 ? (
-            <p className="nifty-empty">No recorded safety incidents.</p>
+            <Empty>No safety incidents recorded.</Empty>
           ) : (
-            <ul aria-label="Safety incidents" className="nifty-codes">
+            <ul aria-label="Safety incidents" className="divide-y rounded-md border">
               {query.data.incidents.map((incident) => (
-                <li key={incident.id}>
-                  <h3 className="nifty-subhead">
-                    Incident {incident.id}: {incident.code}
-                  </h3>
-                  <p>
-                    {incident.mode} / {incident.severity} / <strong>{incident.status}</strong>
-                  </p>
-                  <p className="nifty-muted">
-                    Revision {incident.revision}. Raised{' '}
-                    <time dateTime={incident.created_at}>{incident.created_at}</time>
-                  </p>
-                  {incident.status === 'OPEN' && (
-                    <Button
-                      variant="outline"
-                      aria-label={`Acknowledge incident ${incident.id}`}
-                      disabled={busy || query.isFetching}
-                      onClick={() =>
-                        acknowledge.mutate({ id: incident.id, revision: incident.revision })
-                      }
-                    >
-                      Acknowledge
-                    </Button>
-                  )}
-                  {incident.status === 'ACKNOWLEDGED' &&
-                    incident.mode === 'PAPER' &&
-                    ['STALE_DATA', 'MARKET_DATA_DISCONNECTED', 'RECONCILIATION_BLOCKED'].includes(
-                      incident.code
-                    ) &&
-                    query.data.recovery_available &&
-                    typeof query.data.state_revision === 'number' && (
+                <li
+                  key={incident.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <h3 className="text-sm font-medium">{codeLabel(incident.code)}</h3>
+                    <Note>
+                      {codeLabel(incident.severity)} in {codeLabel(incident.mode)}, raised{' '}
+                      <When at={incident.created_at} /> IST. Incident {incident.id}.
+                    </Note>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <StatusBadge
+                      status={incident.status}
+                      tone={incident.status === 'OPEN' ? 'destructive' : 'secondary'}
+                    />
+                    {incident.status === 'OPEN' && (
                       <Button
                         variant="outline"
-                        aria-label={`Review resolution for incident ${incident.id}`}
+                        size="sm"
+                        aria-label={`Acknowledge incident ${incident.id}`}
                         disabled={busy || query.isFetching}
-                        onClick={(event) => {
-                          reviewControl.current = event.currentTarget
-                          resolution.reset()
-                          setConfirmation({
-                            id: incident.id,
-                            revision: incident.revision,
-                            state_revision: query.data.state_revision as number,
-                          })
-                        }}
+                        onClick={() =>
+                          acknowledge.mutate({ id: incident.id, revision: incident.revision })
+                        }
                       >
-                        Review resolution
+                        Acknowledge
                       </Button>
                     )}
+                    {incident.status === 'ACKNOWLEDGED' &&
+                      incident.mode === 'PAPER' &&
+                      ['STALE_DATA', 'MARKET_DATA_DISCONNECTED', 'RECONCILIATION_BLOCKED'].includes(
+                        incident.code
+                      ) &&
+                      query.data.recovery_available &&
+                      typeof query.data.state_revision === 'number' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Review resolution for incident ${incident.id}`}
+                          disabled={busy || query.isFetching}
+                          onClick={(event) => {
+                            reviewControl.current = event.currentTarget
+                            resolution.reset()
+                            setConfirmation({
+                              id: incident.id,
+                              revision: incident.revision,
+                              state_revision: query.data.state_revision as number,
+                            })
+                          }}
+                        >
+                          Review resolution
+                        </Button>
+                      )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -156,15 +178,15 @@ export function SafetyCenterPanel() {
           }}
         >
           <DialogHeader>
-            <DialogTitle>Resolve paper incident {confirmation?.id}?</DialogTitle>
+            <DialogTitle>Resolve incident {confirmation?.id}?</DialogTitle>
             <DialogDescription>
-              Trading stays paused. The server rechecks runner freshness, paper reconciliation,
-              protection and both revisions. Kill switches and other incident holds remain
-              unchanged. This does not verify Live broker capabilities.
+              Trading stays paused. OpenAlgo first checks that market data, the sandbox account and
+              position protection are healthy again. The kill switch and other incidents are not
+              changed.
             </DialogDescription>
           </DialogHeader>
-          {resolution.error && <p role="alert">{describeError(resolution.error).message}</p>}
-          {resolution.isPending && <output>Verifying recovery. Trading stays paused.</output>}
+          {resolution.error && <Failure error={resolution.error} />}
+          {resolution.isPending && <Status>Checking recovery. Trading stays paused.</Status>}
           <DialogFooter>
             <Button
               variant="outline"
@@ -179,11 +201,11 @@ export function SafetyCenterPanel() {
                 if (confirmation) resolution.mutate(confirmation)
               }}
             >
-              Confirm resolution only
+              Resolve incident
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Panel>
+    </Section>
   )
 }

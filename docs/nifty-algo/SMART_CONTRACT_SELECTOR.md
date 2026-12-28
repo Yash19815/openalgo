@@ -65,7 +65,7 @@ lot count. Input ordering cannot change a tied winner.
 ## Settings and evidence
 
 `selector_weights` has five nonnegative values totaling exactly 100, in the
-table's order. Strategy Settings exposes validated controls. Default weights
+table's order. The **Settings** section, under Contract ranking, exposes validated controls. Default weights
 preserve existing v3.1 configuration identities; the ranking policy version
 identifies the extension. Nondefault weights create a different configuration
 identity. Existing open-position configurations and stops are retained.

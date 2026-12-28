@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { niftyKeys, type RiskOverview, readNifty } from './api'
-import { CodeList, Facts, Flag, Panel, text } from './parts'
+import { calendarDate, calendarMonth, dateTime, rupees, signedRupees } from './format'
+import { DetailList, Empty, Failure, Loading, Note, Reasons, Section, Subsection } from './parts'
 
 export function useRiskOverview() {
   return useQuery({
@@ -11,62 +12,60 @@ export function useRiskOverview() {
 }
 
 function lockState(at: string | null | undefined) {
-  return at ? `Locked since ${at}` : 'Not locked'
+  return at ? `Locked since ${dateTime(at)} IST` : 'Not locked'
 }
 
 export function RiskLocksPanel() {
   const query = useRiskOverview()
   const locks = query.data?.entry_locks
   const reasons = locks?.reasons ?? []
-  const unresolved = reasons.includes('COOLDOWN_UNRESOLVED')
   return (
-    <Panel title="Entry locks">
+    <Section
+      title="Entry locks"
+      description="Locks refuse new entries only. Protective exits continue. A monthly lock stays until the next month starts in IST."
+    >
       {query.isPending ? (
-        <output>Loading entry locks…</output>
+        <Loading label="Loading entry locks" />
       ) : query.error ? (
-        <p role="alert">{query.error.message}</p>
+        <Failure error={query.error} onRetry={() => query.refetch()} />
       ) : !locks ? (
-        <p className="nifty-empty">Entry lock state unavailable.</p>
+        <Empty>Entry lock state unavailable.</Empty>
       ) : (
         <>
-          <div className="nifty-flags">
-            <Flag label="Cooldown active" value={locks.cooldown.active} />
-            <Flag label="Cooldown unresolved" value={unresolved} />
-            <Flag label="Monthly loss lock" value={Boolean(locks.month.loss_locked_at)} />
-            <Flag label="Monthly profit lock" value={Boolean(locks.month.profit_locked_at)} />
-            <Flag label="Account reconciled" value={Boolean(query.data?.account_reconciled)} />
-          </div>
-          <Facts
+          <Subsection title="Locks in force now">
+            <Reasons
+              codes={reasons}
+              label="Entry locks in force"
+              empty="No cooldown or monthly lock refuses new entries."
+            />
+          </Subsection>
+          <DetailList
             rows={[
-              ['Session (IST)', text(locks.session)],
-              ['Last loss session', text(locks.cooldown.loss_session, 'None')],
+              ['Trading session', calendarDate(locks.session)],
+              ['Month', calendarMonth(locks.month.month)],
+              ['Last losing session', calendarDate(locks.cooldown.loss_session, 'None')],
+              ['Realized P&L this month', signedRupees(locks.month.realized_net)],
               [
                 'Cooldown session',
-                text(
+                calendarDate(
                   locks.cooldown.cooldown_session,
                   locks.cooldown.loss_session ? 'Not yet resolved' : 'None'
                 ),
               ],
-              ['Month', text(locks.month.month)],
-              ['Monthly realized net (Rs)', text(locks.month.realized_net)],
-              ['Monthly loss limit (Rs)', text(locks.month.loss_limit)],
-              ['Monthly profit target (Rs)', text(locks.month.profit_target, 'Not set')],
+              ['Monthly loss limit', rupees(locks.month.loss_limit)],
+              ['Cooldown today', locks.cooldown.active ? 'Active' : 'Not active'],
+              ['Monthly profit target', rupees(locks.month.profit_target, 'Not set')],
               ['Monthly loss lock', lockState(locks.month.loss_locked_at)],
               ['Monthly profit lock', lockState(locks.month.profit_locked_at)],
             ]}
           />
-          <h3 className="nifty-subhead">Current entry refusals</h3>
-          <CodeList
-            codes={reasons}
-            label="Entry refusal codes"
-            empty="No cooldown or monthly lock refuses new entries."
-          />
-          <p className="nifty-muted">
-            Locks refuse new entries only. Protective exits continue. Monthly locks latch until the
-            next IST month.
-          </p>
+          {!query.data?.account_reconciled && (
+            <Note>
+              The sandbox account balance is not reconciled yet. New entries wait until it is.
+            </Note>
+          )}
         </>
       )}
-    </Panel>
+    </Section>
   )
 }

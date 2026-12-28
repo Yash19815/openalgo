@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { ExperimentDefinition, RecordingList, ResearchRecording } from './api'
 import { ExperimentsPanel } from './ExperimentsPanel'
+import { choose } from './testing'
 
 const api = vi.hoisted(() => ({ read: vi.fn(), define: vi.fn() }))
 vi.mock('./api', () => ({
@@ -45,6 +46,8 @@ const definition: ExperimentDefinition = {
   },
 }
 
+const savedName = 'Experiment 02 Jan 2026, 09:30:00'
+
 function recordings(items = [source]): RecordingList {
   return { items, capture_status: 'NOT_CONNECTED' }
 }
@@ -63,17 +66,15 @@ function renderPanel() {
   }
 }
 
-function chooseSource() {
-  fireEvent.change(screen.getByLabelText('Sealed recording'), { target: { value: source.id } })
-}
+const sourceName = 'Recording 01 Jan 2026, 09:30:00, 17 observations'
 
-function fillForm() {
-  chooseSource()
-  fireEvent.change(screen.getByLabelText('Train ends (UTC)'), {
-    target: { value: '2026-01-01T04:10:00' },
+async function fillForm() {
+  await choose('Sealed recording', sourceName)
+  fireEvent.change(screen.getByLabelText('Training end (IST)'), {
+    target: { value: '2026-01-01T09:40:00' },
   })
-  fireEvent.change(screen.getByLabelText('Validation ends (UTC)'), {
-    target: { value: '2026-01-01T04:20:00' },
+  fireEvent.change(screen.getByLabelText('Validation end (IST)'), {
+    target: { value: '2026-01-01T09:50:00' },
   })
   fireEvent.click(screen.getByRole('checkbox', { name: /I understand/ }))
 }
@@ -90,27 +91,26 @@ beforeEach(() => {
 
 it('shows definition-only limitations and requires reviewed evidence, splits and consent', async () => {
   renderPanel()
-  await screen.findByRole('option', { name: new RegExp(source.id) })
-  expect(screen.getByRole('button', { name: 'Define experiment' })).toBeDisabled()
-  expect(screen.getByText(/No replay runs or performance results/)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByLabelText('Sealed recording')).toBeEnabled())
+  expect(screen.getByRole('button', { name: 'Save experiment' })).toBeDisabled()
+  expect(screen.getByText(/does not run it or change the settings/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /run|start|trade|live|promote/i })).toBeNull()
   expect(api.define).not.toHaveBeenCalled()
 })
 
-it('creates a count/hash-pinned definition with UTC splits and research-only overrides', async () => {
+it('creates a count/hash-pinned definition with IST splits sent as UTC and research-only overrides', async () => {
   renderPanel()
-  await screen.findByRole('option', { name: new RegExp(source.id) })
-  fillForm()
-  fireEvent.change(screen.getByLabelText('Research ADX minimum (optional)'), {
+  await fillForm()
+  fireEvent.change(screen.getByLabelText('Minimum ADX'), {
     target: { value: '30' },
   })
-  fireEvent.change(screen.getByLabelText('Research ATR period (optional)'), {
+  fireEvent.change(screen.getByLabelText('SuperTrend length'), {
     target: { value: '20' },
   })
-  fireEvent.change(screen.getByLabelText('Research SuperTrend factor (optional)'), {
+  fireEvent.change(screen.getByLabelText('SuperTrend factor'), {
     target: { value: '2' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Define experiment' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save experiment' }))
   await waitFor(() => expect(api.define).toHaveBeenCalledTimes(1))
   expect(api.define.mock.calls[0][0]).toEqual({
     recording_id: source.id,
@@ -120,7 +120,7 @@ it('creates a count/hash-pinned definition with UTC splits and research-only ove
     validation_end: '2026-01-01T04:20:00.000Z',
     configuration_overrides: { adx_min: 30, atr_period: 20, atr_multiplier: 2 },
   })
-  await screen.findByText(/Experiment definition saved/)
+  await screen.findByText(/Experiment saved/)
   expect(screen.getByRole('checkbox', { name: /I understand/ })).not.toBeChecked()
   expect(
     api.read.mock.calls.some(([path]) => path === `research/experiments/${definition.id}`)
@@ -130,11 +130,10 @@ it('creates a count/hash-pinned definition with UTC splits and research-only ove
 
 it('rejects empty/equal/out-of-range splits and keeps the test boundary at the seal time', async () => {
   renderPanel()
-  await screen.findByRole('option', { name: new RegExp(source.id) })
-  fillForm()
-  const submit = screen.getByRole('button', { name: 'Define experiment' })
-  for (const value of ['2026-01-01T04:10:00', '2026-01-01T04:30:00', '2026-01-01T04:45:00']) {
-    fireEvent.change(screen.getByLabelText('Validation ends (UTC)'), { target: { value } })
+  await fillForm()
+  const submit = screen.getByRole('button', { name: 'Save experiment' })
+  for (const value of ['2026-01-01T09:40:00', '2026-01-01T10:00:00', '2026-01-01T10:15:00']) {
+    fireEvent.change(screen.getByLabelText('Validation end (IST)'), { target: { value } })
     expect(submit).toBeDisabled()
   }
   fireEvent.submit(screen.getByRole('form', { name: 'New experiment definition' }))
@@ -152,14 +151,13 @@ it('does not offer unsealed or empty sources and never silently selects a record
   )
   renderPanel()
   await screen.findByText(/No sealed recordings with saved observations/)
-  expect(screen.queryByRole('option', { name: new RegExp(source.id) })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Define experiment' })).toBeDisabled()
+  expect(screen.getByLabelText('Sealed recording')).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Save experiment' })).toBeDisabled()
 })
 
 it('blocks stale reviewed evidence instead of replacing its count/hash', async () => {
   const { client } = renderPanel()
-  await screen.findByRole('option', { name: new RegExp(source.id) })
-  fillForm()
+  await fillForm()
   await act(async () => {
     client.setQueryData(
       ['nifty-algo', 'research/recordings'],
@@ -167,7 +165,7 @@ it('blocks stale reviewed evidence instead of replacing its count/hash', async (
     )
   })
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Define experiment' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save experiment' })).toBeDisabled()
   )
   expect(await screen.findByRole('alert')).toHaveTextContent(/Selected recording changed/)
   fireEvent.submit(screen.getByRole('form', { name: 'New experiment definition' }))
@@ -176,14 +174,13 @@ it('blocks stale reviewed evidence instead of replacing its count/hash', async (
 
 it('hides cached source controls when a refresh fails', async () => {
   const { client } = renderPanel()
-  await screen.findByRole('option', { name: new RegExp(source.id) })
-  fillForm()
+  await fillForm()
   api.read.mockRejectedValue(new Error('Unavailable'))
   await act(async () => {
     await client.invalidateQueries({ queryKey: ['nifty-algo', 'research/recordings'] })
   })
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Define experiment' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save experiment' })).toBeDisabled()
   )
   expect(await screen.findByText(/Recordings unavailable/)).toBeInTheDocument()
 })
@@ -191,17 +188,14 @@ it('hides cached source controls when a refresh fails', async () => {
 it('does not retry an uncertain write and requires successful refresh before another attempt', async () => {
   api.define.mockRejectedValue(new Error('Connection lost'))
   renderPanel()
-  await screen.findByRole('option', { name: new RegExp(source.id) })
-  fillForm()
-  fireEvent.click(screen.getByRole('button', { name: 'Define experiment' }))
+  await fillForm()
+  fireEvent.click(screen.getByRole('button', { name: 'Save experiment' }))
   await screen.findByRole('alert')
   expect(api.define).toHaveBeenCalledTimes(1)
-  expect(screen.getByRole('button', { name: 'Define experiment' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Save experiment' })).toBeDisabled()
   expect(screen.getByText(/may already be saved/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Refresh experiments' }))
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Define experiment' })).toBeEnabled()
-  )
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save experiment' })).toBeEnabled())
   expect(api.define).toHaveBeenCalledTimes(1)
 })
 
@@ -213,10 +207,11 @@ it('loads a persisted definition on request and hides stale detail after verific
   })
   const { client } = renderPanel()
   fireEvent.click(
-    await screen.findByRole('button', { name: `Inspect experiment ${definition.id}` })
+    await screen.findByRole('button', { name: 'View Experiment 02 Jan 2026, 09:30:00' })
   )
-  await screen.findByText('Saved experiment details')
-  expect(screen.getByText(definition.sha256)).toBeInTheDocument()
+  await screen.findByRole('heading', { name: savedName })
+  expect(screen.getByText('30', { selector: 'span' })).toBeInTheDocument()
+  expect(screen.queryByText(definition.sha256)).not.toBeInTheDocument()
   api.read.mockImplementation(async (resource: string) => {
     if (resource.includes(`/${definition.id}`))
       throw new Error('Stored experiment failed verification')
@@ -227,6 +222,6 @@ it('loads a persisted definition on request and hides stale detail after verific
       queryKey: ['nifty-algo', `research/experiments/${definition.id}`],
     })
   })
-  await waitFor(() => expect(screen.queryByText('Saved experiment details')).toBeNull())
-  expect(await screen.findByText(/Saved definition unavailable/)).toBeInTheDocument()
+  await waitFor(() => expect(screen.queryByRole('heading', { name: savedName })).toBeNull())
+  expect(await screen.findByText(/This experiment is unavailable/)).toBeInTheDocument()
 })

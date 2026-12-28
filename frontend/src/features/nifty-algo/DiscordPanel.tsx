@@ -12,7 +12,62 @@ import {
   replayDeadNotification,
   saveDiscordSettings,
 } from './api'
-import { Facts, Panel } from './parts'
+import { quantity } from './format'
+import { codeLabel } from './labels'
+import {
+  Actions,
+  Check,
+  DataTable,
+  DetailList,
+  Empty,
+  Failure,
+  Field,
+  Fields,
+  Loading,
+  Note,
+  Section,
+  Status,
+  StatusBadge,
+  Subsection,
+  When,
+} from './parts'
+
+const APPLICATION = [
+  ['application_id', 'Application ID'],
+  ['guild_id', 'Discord server ID'],
+  ['public_key', 'Application public key'],
+] as const
+
+const CHANNELS: Record<(typeof discordChannels)[number], string> = {
+  'critical-alerts': 'Critical alerts',
+  'system-warnings': 'System warnings',
+  'bot-status': 'Strategy status',
+  'live-trades': 'Live trades',
+  'paper-trades': 'Sandbox trades',
+  'shadow-trades': 'Shadow trades',
+  'risk-management': 'Risk limits',
+  'daily-summary': 'Daily summary',
+  'monthly-summary': 'Monthly summary',
+  'research-insights': 'Research',
+}
+
+const CATEGORIES = [
+  ['WARNING', 'Warnings'],
+  ['TRADE', 'Trades'],
+  ['RISK', 'Risk limits'],
+  ['STATUS', 'Strategy status'],
+  ['REPORT', 'Reports'],
+  ['RESEARCH', 'Research'],
+] as const
+
+/** A setup check names the channel ahead of what is wrong with it. */
+function setupProblem(error: string) {
+  const [channel, code] = error.split(':')
+  return code ? `${destinationLabel(channel)}: ${codeLabel(code)}` : codeLabel(error)
+}
+
+const destinationLabel = (name: string) =>
+  (CHANNELS as Record<string, string>)[name] ?? codeLabel(name)
 
 const blank = (): DiscordConfiguration => ({
   enabled: false,
@@ -97,178 +152,93 @@ export function DiscordPanel() {
       .split(',')
       .map((v) => v.trim())
       .filter(Boolean)
+  const counts = Object.entries(query.data?.health?.counts ?? {})
+  const reportCounts = Object.entries(query.data?.health?.private_report_counts ?? {})
+  const worker = query.data?.health?.worker
+  const incidents = (query.data?.incidents ?? []).filter(
+    (row) => row.severity === 'CRITICAL' && row.status !== 'RESOLVED'
+  )
   return (
-    <Panel title="Discord Notification Center">
-      <p className="nifty-muted">
-        Read-only monitoring and incident acknowledgement. Discord cannot trade, resume, change
-        stops or change risk limits.
-      </p>
-      {query.isPending && <output>Loading Discord configuration...</output>}
+    <Section
+      title="Discord notifications"
+      description="Sends updates to your Discord server and lets you acknowledge incidents there. Discord cannot place orders, start entries, or change stops or limits."
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || query.isFetching}
+          onClick={async () => {
+            const [fresh, held] = await Promise.all([query.refetch(), failures.refetch()])
+            if (!fresh.isError && !held.isError) {
+              setUncertain(false)
+              setDraft(null)
+              setRevision(null)
+              setToken('')
+              save.reset()
+              action.reset()
+            }
+          }}
+        >
+          Refresh Discord status
+        </Button>
+      }
+    >
+      {query.isPending && <Loading label="Loading Discord settings" />}
       {query.isError && (
-        <p role="alert">
-          Discord configuration unavailable. Cached settings cannot authorize changes.
-        </p>
+        <Failure>
+          Discord configuration unavailable. Refresh the status before you change anything.
+        </Failure>
       )}
-      <Button
-        variant="outline"
-        disabled={busy || query.isFetching}
-        onClick={async () => {
-          const [fresh, held] = await Promise.all([query.refetch(), failures.refetch()])
-          if (!fresh.isError && !held.isError) {
-            setUncertain(false)
-            setDraft(null)
-            setRevision(null)
-            setToken('')
-            save.reset()
-            action.reset()
-          }
-        }}
-      >
-        Refresh Discord status
-      </Button>
+      {(save.isError || action.isError || uncertain) && (
+        <Failure>
+          Write outcome unavailable. Refresh Discord status and check it before you do anything
+          else. No automatic retry was made.
+        </Failure>
+      )}
       {available && (
         <>
-          <Facts
+          <DetailList
             rows={[
-              ['Mode', 'PAPER / SHADOW / RESEARCH; Live execution unavailable'],
+              ['Delivery', settings?.configuration.enabled ? 'On' : 'Off'],
+              ['Bot token', settings?.token_configured ? 'Saved on the server' : 'Not saved'],
+              ['Discord server ID', settings?.configuration.guild_id || 'Not set'],
               [
-                'Bot token',
-                settings?.token_configured ? 'Configured server-side' : 'Not configured',
-              ],
-              ['Guild ID', settings?.configuration.guild_id ?? 'Unavailable'],
-              [
-                'Delivery permissions',
-                settings?.verified ? 'Verified at last setup check' : 'Unverified',
-              ],
-              ['Settings updated', settings?.updated_at ?? 'Unavailable'],
-              ['Rate-limit deadline', settings?.rate_limit_until ?? 'No recorded cooldown'],
-              [
-                'Critical incident policy',
-                'Always enabled; acknowledgement never resolves exposure',
+                'Bot permissions',
+                settings?.verified ? 'Verified at the last check' : 'Not verified',
               ],
               [
-                'Worker',
-                query.data?.health?.worker
-                  ? `${query.data.health.worker.status}; ${query.data.health.worker.operational ? 'heartbeat current' : 'not operational'}`
-                  : 'Not started / heartbeat unavailable',
+                'Sending service',
+                worker
+                  ? `${codeLabel(worker.status)}${worker.operational || worker.status !== 'RUNNING' ? '' : ', not responding'}`
+                  : 'Not started',
               ],
-              ['Worker heartbeat', query.data?.health?.worker?.heartbeat_at ?? 'Unavailable'],
+              [
+                'Sending service last seen (IST)',
+                <When key="seen" at={worker?.heartbeat_at} missing="Never" />,
+              ],
+              [
+                'Settings saved (IST)',
+                <When key="saved" at={settings?.updated_at} missing="Never" />,
+              ],
+              [
+                'Sending paused until (IST)',
+                <When key="limit" at={settings?.rate_limit_until} missing="Not paused" />,
+              ],
             ]}
           />
-          {settings?.verification?.errors.map((error) => (
-            <p role="alert" key={error}>
-              {error}
-            </p>
-          ))}
-          <Button variant="outline" disabled={busy || uncertain} onClick={edit}>
-            Edit Discord settings
-          </Button>
-          {draft && (
-            <form
-              className="nifty-form"
-              onSubmit={(event) => {
-                event.preventDefault()
-                save.mutate()
-              }}
-            >
-              <label>
-                <input
-                  type="checkbox"
-                  checked={draft.enabled}
-                  onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
-                />
-                Enable Discord delivery
-              </label>
-              {(['application_id', 'guild_id', 'public_key'] as const).map((key) => (
-                <div key={key}>
-                  <label htmlFor={`discord-${key}`}>{key.replaceAll('_', ' ')}</label>
-                  <Input
-                    id={`discord-${key}`}
-                    required
-                    value={draft[key]}
-                    onChange={(event) => setDraft({ ...draft, [key]: event.target.value.trim() })}
-                  />
-                </div>
-              ))}
-              <label htmlFor="discord-token">
-                Bot token (leave blank to preserve; enter replacement to rotate)
-              </label>
-              <Input
-                id="discord-token"
-                type="password"
-                autoComplete="new-password"
-                maxLength={256}
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-                required={!settings?.token_configured}
-              />
-              {discordChannels.map((name) => (
-                <div key={name}>
-                  <label htmlFor={`discord-${name}`}>{name} channel ID</label>
-                  <Input
-                    id={`discord-${name}`}
-                    required
-                    inputMode="numeric"
-                    value={draft.channels[name] ?? ''}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        channels: { ...draft.channels, [name]: event.target.value.trim() },
-                      })
-                    }
-                  />
-                </div>
-              ))}
-              <label htmlFor="discord-users">Authorized user IDs (comma separated)</label>
-              <Input
-                id="discord-users"
-                value={draft.authorized_users.join(',')}
-                onChange={(event) =>
-                  setDraft({ ...draft, authorized_users: ids(event.target.value) })
-                }
-              />
-              <label htmlFor="discord-roles">Authorized command role IDs (comma separated)</label>
-              <Input
-                id="discord-roles"
-                value={draft.authorized_roles.join(',')}
-                onChange={(event) =>
-                  setDraft({ ...draft, authorized_roles: ids(event.target.value) })
-                }
-              />
-              <label htmlFor="discord-critical-role">Critical alert role ID (optional)</label>
-              <Input
-                id="discord-critical-role"
-                value={draft.critical_role ?? ''}
-                onChange={(event) =>
-                  setDraft({ ...draft, critical_role: event.target.value.trim() || null })
-                }
-              />
-              {['WARNING', 'TRADE', 'RISK', 'STATUS', 'REPORT', 'RESEARCH'].map((category) => (
-                <label key={category}>
-                  <input
-                    type="checkbox"
-                    checked={draft.preferences[category] !== false}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        preferences: { ...draft.preferences, [category]: event.target.checked },
-                      })
-                    }
-                  />
-                  {category} notifications
-                </label>
-              ))}
-              <p className="nifty-muted">
-                Saving or rotating credentials invalidates permission verification. Critical
-                notifications cannot be disabled here.
-              </p>
-              {stale && <p role="alert">Settings changed. Refresh before saving.</p>}
-              <Button type="submit" disabled={busy || uncertain || stale || !available}>
-                Save Discord settings
-              </Button>
-            </form>
+          {settings?.verification?.errors && settings.verification.errors.length > 0 && (
+            <Failure>
+              <ul className="list-disc space-y-1 pl-5" aria-label="Discord setup problems">
+                {settings.verification.errors.map((error) => (
+                  <li key={error}>{setupProblem(error)}</li>
+                ))}
+              </ul>
+            </Failure>
           )}
-          <div className="nifty-actions">
+          <Actions>
+            <Button variant="outline" disabled={busy || uncertain} onClick={edit}>
+              Edit Discord settings
+            </Button>
             <Button
               variant="outline"
               disabled={busy || uncertain || !settings || !!draft}
@@ -281,7 +251,7 @@ export function DiscordPanel() {
               disabled={busy || uncertain || !settings?.verified || !!draft}
               onClick={() => action.mutate('register-commands')}
             >
-              Register read-only commands
+              Register commands
             </Button>
             <Button
               variant="outline"
@@ -296,105 +266,278 @@ export function DiscordPanel() {
             >
               Queue test message
             </Button>
-          </div>
+          </Actions>
           {action.isSuccess && (
-            <output>
-              Setup request accepted. Inspect refreshed status and delivery queue for completion.
-            </output>
+            <Status>Request accepted. Refresh the status to see the result.</Status>
           )}
-          <h3>Delivery queue</h3>
-          <Facts
-            rows={Object.entries(query.data?.health?.counts ?? {}).map(([key, value]) => [
-              key,
-              value,
-            ])}
-          />
-          {!Object.keys(query.data?.health?.counts ?? {}).length && (
-            <p className="nifty-empty">No queued notifications.</p>
-          )}
-          <ul aria-label="Recent notification attempts">
-            {query.data?.health?.attempts?.map((row) => (
-              <li key={`${row.delivery_id}:${row.attempt}`}>
-                {row.at}: {row.result.outcome} / {row.result.code}
-              </li>
-            ))}
-          </ul>
-          <h3>Private report delivery</h3>
-          <Facts
-            rows={Object.entries(query.data?.health?.private_report_counts ?? {}).map(
-              ([key, value]) => [key, value]
-            )}
-          />
-          <h3>Dead letters and uncertain sends</h3>
-          <p>
-            Only definite delivery failures can be replayed. Ambiguous outcomes remain held to
-            prevent duplicate sends.
-          </p>
-          <ul aria-label="Dead letters and uncertain sends">
-            {!failures.isError &&
-              failures.data?.items?.map((r) => (
-                <li key={r.id}>
-                  #{r.id} {r.destination}: {r.status}; attempts {r.attempts}
-                  {r.last_result && (
-                    <span>
-                      {' '}
-                      {r.last_result.outcome}: {r.last_result.code}
-                    </span>
-                  )}
-                  {r.status === 'DEAD' && (
-                    <Button
-                      variant="outline"
-                      disabled={
-                        busy || uncertain || failures.isFetching || !settings?.verified || !!draft
+          {draft && (
+            <form
+              className="space-y-6 rounded-md border p-4"
+              onSubmit={(event) => {
+                event.preventDefault()
+                save.mutate()
+              }}
+            >
+              <Check
+                id="discord-enabled"
+                label="Send notifications to Discord"
+                checked={draft.enabled}
+                onChange={(enabled) => setDraft({ ...draft, enabled })}
+              />
+              <Subsection title="Discord application">
+                <Fields>
+                  {APPLICATION.map(([key, label]) => (
+                    <Field key={key} id={`discord-${key}`} label={label}>
+                      <Input
+                        id={`discord-${key}`}
+                        required
+                        value={draft[key]}
+                        onChange={(event) =>
+                          setDraft({ ...draft, [key]: event.target.value.trim() })
+                        }
+                      />
+                    </Field>
+                  ))}
+                  <Field
+                    id="discord-token"
+                    label="Bot token"
+                    help={
+                      settings?.token_configured
+                        ? 'Leave empty to keep the saved token.'
+                        : 'It is stored on the server and never shown again.'
+                    }
+                  >
+                    <Input
+                      id="discord-token"
+                      type="password"
+                      autoComplete="new-password"
+                      maxLength={256}
+                      value={token}
+                      onChange={(event) => setToken(event.target.value)}
+                      required={!settings?.token_configured}
+                    />
+                  </Field>
+                </Fields>
+              </Subsection>
+              <Subsection title="Channels" note="The channel ID that each kind of message goes to.">
+                <Fields>
+                  {discordChannels.map((name) => (
+                    <Field key={name} id={`discord-${name}`} label={CHANNELS[name]}>
+                      <Input
+                        id={`discord-${name}`}
+                        required
+                        inputMode="numeric"
+                        value={draft.channels[name] ?? ''}
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            channels: { ...draft.channels, [name]: event.target.value.trim() },
+                          })
+                        }
+                      />
+                    </Field>
+                  ))}
+                </Fields>
+              </Subsection>
+              <Subsection title="Who can use the commands">
+                <Fields>
+                  <Field id="discord-users" label="User IDs" help="Separate with commas.">
+                    <Input
+                      id="discord-users"
+                      value={draft.authorized_users.join(',')}
+                      onChange={(event) =>
+                        setDraft({ ...draft, authorized_users: ids(event.target.value) })
                       }
-                      onClick={() => replay.mutate({ id: r.id, attempts: r.attempts })}
-                    >
-                      Replay definite failure #{r.id}
-                    </Button>
-                  )}
-                </li>
-              ))}
-          </ul>
-          {failures.isError && (
-            <p role="alert">Failure history unavailable. Replay controls are blocked.</p>
+                    />
+                  </Field>
+                  <Field id="discord-roles" label="Role IDs" help="Separate with commas.">
+                    <Input
+                      id="discord-roles"
+                      value={draft.authorized_roles.join(',')}
+                      onChange={(event) =>
+                        setDraft({ ...draft, authorized_roles: ids(event.target.value) })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    id="discord-critical-role"
+                    label="Role to mention for critical alerts (optional)"
+                  >
+                    <Input
+                      id="discord-critical-role"
+                      value={draft.critical_role ?? ''}
+                      onChange={(event) =>
+                        setDraft({ ...draft, critical_role: event.target.value.trim() || null })
+                      }
+                    />
+                  </Field>
+                </Fields>
+              </Subsection>
+              <Subsection
+                title="What to send"
+                note="Critical alerts are always sent and cannot be turned off."
+              >
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {CATEGORIES.map(([category, label]) => (
+                    <Check
+                      key={category}
+                      id={`discord-send-${category}`}
+                      label={label}
+                      checked={draft.preferences[category] !== false}
+                      onChange={(checked) =>
+                        setDraft({
+                          ...draft,
+                          preferences: { ...draft.preferences, [category]: checked },
+                        })
+                      }
+                    />
+                  ))}
+                </div>
+              </Subsection>
+              <Note>After you save, verify the bot permissions again.</Note>
+              {stale && <Failure>Settings changed elsewhere. Refresh before you save.</Failure>}
+              <Actions>
+                <Button type="submit" disabled={busy || uncertain || stale || !available}>
+                  Save Discord settings
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft(null)
+                    setRevision(null)
+                    setToken('')
+                  }}
+                >
+                  Cancel
+                </Button>
+              </Actions>
+            </form>
           )}
-          <Button
-            variant="outline"
-            disabled={failures.isFetching || busy}
-            onClick={() => {
-              setFailureBefore(null)
-              void failures.refetch()
-            }}
-          >
-            Refresh newest delivery failures
-          </Button>
-          <Button
-            variant="outline"
-            disabled={
-              !failures.data?.next_before || failures.isFetching || failures.isError || busy
+
+          <Subsection title="Messages">
+            {counts.length ? (
+              <DetailList rows={counts.map(([key, value]) => [codeLabel(key), quantity(value)])} />
+            ) : (
+              <Empty>No messages have been queued.</Empty>
+            )}
+            <DataTable
+              label="Recent notification attempts"
+              empty="No recent attempts."
+              rows={query.data?.health?.attempts ?? []}
+              rowKey={(row) => `${row.delivery_id}:${row.attempt}`}
+              columns={[
+                { header: 'Time (IST)', cell: (row) => <When at={row.at} seconds /> },
+                { header: 'Result', cell: (row) => codeLabel(row.result.outcome) },
+                { header: 'Detail', wrap: true, cell: (row) => codeLabel(row.result.code) },
+                { header: 'Attempt', numeric: true, cell: (row) => quantity(row.attempt) },
+              ]}
+            />
+          </Subsection>
+          {reportCounts.length > 0 && (
+            <Subsection title="Reports sent privately">
+              <DetailList
+                rows={reportCounts.map(([key, value]) => [codeLabel(key), quantity(value)])}
+              />
+            </Subsection>
+          )}
+
+          <Subsection
+            title="Failed and unconfirmed messages"
+            note="Only a message that definitely failed can be sent again. An unconfirmed one is held so it is never sent twice."
+            actions={
+              <Actions>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={failures.isFetching || busy}
+                  onClick={() => {
+                    setFailureBefore(null)
+                    void failures.refetch()
+                  }}
+                >
+                  Newest
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    !failures.data?.next_before || failures.isFetching || failures.isError || busy
+                  }
+                  onClick={() => setFailureBefore(failures.data?.next_before ?? null)}
+                >
+                  Older
+                </Button>
+              </Actions>
             }
-            onClick={() => setFailureBefore(failures.data?.next_before ?? null)}
           >
-            Older delivery failures
-          </Button>
-          <h3>Unresolved critical incidents</h3>
-          <ul>
-            {query.data?.incidents
-              ?.filter((row) => row.severity === 'CRITICAL' && row.status !== 'RESOLVED')
-              .map((row) => (
-                <li key={row.id}>
-                  #{row.id} {row.mode}: {row.code} / {row.status}
-                </li>
-              ))}
-          </ul>
+            {failures.isError ? (
+              <Failure>
+                Failed messages could not be loaded, so none can be sent again. Refresh Discord
+                status.
+              </Failure>
+            ) : (
+              <DataTable
+                label="Failed and unconfirmed messages"
+                empty="No failed messages."
+                rows={failures.data?.items ?? []}
+                rowKey={(row) => row.id}
+                columns={[
+                  { header: 'Message', cell: (row) => `Message ${row.id}` },
+                  { header: 'Channel', cell: (row) => destinationLabel(row.destination) },
+                  { header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
+                  {
+                    header: 'Reason',
+                    wrap: true,
+                    cell: (row) =>
+                      row.last_result ? codeLabel(row.last_result.code) : 'Not recorded',
+                  },
+                  { header: 'Attempts', numeric: true, cell: (row) => quantity(row.attempts) },
+                  {
+                    header: 'Send again',
+                    hideHeader: true,
+                    cell: (row) =>
+                      row.status === 'DEAD' ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Send message ${row.id} again`}
+                          disabled={
+                            busy ||
+                            uncertain ||
+                            failures.isFetching ||
+                            !settings?.verified ||
+                            !!draft
+                          }
+                          onClick={() => replay.mutate({ id: row.id, attempts: row.attempts })}
+                        >
+                          Send again
+                        </Button>
+                      ) : (
+                        ''
+                      ),
+                  },
+                ]}
+              />
+            )}
+          </Subsection>
+          <Subsection title="Critical incidents still open">
+            {incidents.length ? (
+              <ul className="list-disc space-y-1 pl-5 text-sm">
+                {incidents.map((row) => (
+                  <li key={row.id}>
+                    {codeLabel(row.code)} in {codeLabel(row.mode)},{' '}
+                    {codeLabel(row.status).toLowerCase()}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty>No critical incident is open.</Empty>
+            )}
+          </Subsection>
         </>
       )}
-      {(save.isError || action.isError || uncertain) && (
-        <p role="alert">
-          Write outcome unavailable. Refresh and inspect state before any further action. No
-          automatic retry occurs.
-        </p>
-      )}
-    </Panel>
+    </Section>
   )
 }
