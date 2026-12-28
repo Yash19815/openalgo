@@ -177,7 +177,7 @@ def vwap(bars, basis="typical", instrument_kind="FUT"):
     return result
 
 
-def pcr(contracts, quotes, kind, scope, now, max_age=90, verified=False):
+def pcr(contracts, quotes, kind, scope, now, max_age=90, verified=False, require_pairs=True):
     """No missing-strike renormalization; OI and volume are never substituted."""
     if kind not in ("OI", "VOLUME") or {i.kind for i in contracts} != {"CE", "PE"}:
         return None
@@ -196,7 +196,9 @@ def pcr(contracts, quotes, kind, scope, now, max_age=90, verified=False):
     ):
         return None
     strikes = {i.strike for i in contracts}
-    if any({i.kind for i in contracts if i.strike == strike} != {"CE", "PE"} for strike in strikes):
+    if require_pairs and any(
+        {i.kind for i in contracts if i.strike == strike} != {"CE", "PE"} for strike in strikes
+    ):
         return None
     puts = calls = 0
     timestamps = []

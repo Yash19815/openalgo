@@ -34,6 +34,14 @@ from the footage.
   right-aligned amounts, a total under the trades, table headers repeated on every
   page and page numbers. Sums are worked out before rounding to the paisa.
 
+### Fix
+
+- Accept an expiry in which some strikes list only a CE or only a PE. Every
+  scheduled reading of such an expiry failed with `MASTER_UNIVERSE_INVALID`, so PCR
+  stayed unavailable and entries stayed blocked. PCR is still total put OI over
+  total call OI of every listed contract. The reading's log line now gives the
+  number of unpaired strikes. Strategies up to 3.3.0 still require pairs.
+
 ### Upgrade notes
 
 - The screens and reports show the same stored values as before. No calculation,

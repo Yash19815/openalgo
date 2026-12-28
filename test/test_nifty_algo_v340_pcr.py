@@ -362,6 +362,19 @@ def test_volume_pcr_uses_traded_volume(store):
     assert value_at(store, clock.at, config) == 2
 
 
+@pytest.mark.parametrize(
+    ("missing", "value"), (("NEAR25100PE", 200 / 400), ("NEAR25000CE", 600 / 300))
+)
+def test_an_unpaired_strike_counts_in_the_totals(store, monkeypatch, missing, value):
+    lines = []
+    monkeypatch.setattr(pcr_schedule.logger, "info", lambda text, *args: lines.append(text % args))
+    listed = [row for row in rows() if row["symbol"] != missing]
+    schedule, clock, _ = build(store, ist(10, 30), rows=lambda: listed)
+    assert schedule.refresh(CONFIG)["contracts"] == 3
+    assert value_at(store, clock.at) == value and failures(store) == []
+    assert len(lines) == 1 and "unpaired_strikes=1 " in lines[0]
+
+
 def drop(results):
     return results[1:]
 
@@ -408,7 +421,7 @@ def test_an_incomplete_reply_is_rejected_and_never_filled_in(store, edit, reason
         ({"master_day": "2026-11-18"}, "MASTER_FRESHNESS_UNVERIFIED"),
         ({"broker": "zerodha"}, "INSTRUMENT_MASTER_BROKER_MISMATCH"),
         (
-            {"rows": lambda: [r for r in rows() if r["symbol"] != "NEAR25100PE"]},
+            {"rows": lambda: [r for r in rows() if r["symbol"][-2:] != "PE"]},
             "MASTER_UNIVERSE_INVALID",
         ),
         ({"rows": lambda: [r | {"expiry": "19-NOV-26"} for r in rows()]}, "PCR_EXPIRY_UNAVAILABLE"),
