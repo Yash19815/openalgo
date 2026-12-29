@@ -6,7 +6,7 @@ import { KeySettings } from './KeySettings'
 
 const value = {
   confidence_method: 'five-indicator-v2-pinned',
-  strategy_version: '3.4.0',
+  strategy_version: '3.5.0',
   atr_period: 20,
   atr_multiplier: 2,
   selection: 'ATM',
@@ -56,7 +56,7 @@ describe('SuperTrend structured settings', () => {
     expect(legacy.atr_period).toBe(10)
   })
 
-  it('switches on the 3.4.0 entry rules and keeps every other 3.3.0 setting', () => {
+  it('switches on the newer entry rules and keeps every other 3.3.0 setting', () => {
     const onChange = vi.fn()
     const saved = {
       ...value,
@@ -68,17 +68,27 @@ describe('SuperTrend structured settings', () => {
       previous_candle_break: false,
     }
     render(<KeySettings value={saved} onChange={onChange} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Review 3.4.0 entry rules' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.5.0 entry rules' }))
     expect(onChange).toHaveBeenCalledWith({
       ...saved,
-      strategy_version: '3.4.0',
+      strategy_version: '3.5.0',
       ...confirmations,
     })
   })
 
+  it('moves 3.4.0 to 3.5.0 and changes no other setting', () => {
+    const onChange = vi.fn()
+    const saved = { ...value, strategy_version: '3.4.0', volume_confirmation: false }
+    render(<KeySettings value={saved} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.5.0 update' }))
+    expect(onChange).toHaveBeenCalledWith({ ...saved, strategy_version: '3.5.0' })
+  })
+
   it('offers no upgrade for the current version', () => {
     render(<KeySettings value={value} onChange={vi.fn()} />)
-    expect(screen.queryByRole('button', { name: /upgrade|entry rules/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /upgrade|update|entry rules/ })
+    ).not.toBeInTheDocument()
   })
 
   it('requires charge review and preserves higher custom estimates in the draft', () => {

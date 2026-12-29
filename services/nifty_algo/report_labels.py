@@ -159,7 +159,7 @@ LABELS = {
     "DATA_PIPELINE": "Market data",
     # Scheduled PCR readings
     "PCR_FIRST_READING_PENDING": "The first reading of the day is taken at 09:30. New entries wait for it.",
-    "PCR_READING_DUE": "The reading for this hour is being taken. New entries wait for it.",
+    "PCR_READING_DUE": "The reading now due is being taken. New entries wait for it.",
     "PCR_ENTRY_WINDOW_CLOSED": "The entry window has closed for today. Readings start again on the next trading day.",
     "PCR_MARKET_CLOSED": "The market is closed today. Readings start again on the next trading day.",
     "PCR_CALENDAR_UNCONFIRMED": "Trading days are not confirmed. Approve this year in the Calendar section.",

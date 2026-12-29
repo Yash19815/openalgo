@@ -48,6 +48,7 @@ describe('scheduled PCR reading', () => {
     })
     renderPanel()
     expect(await screen.findByText('1.23')).toBeInTheDocument()
+    expect(screen.getByText(/every 10 minutes/)).toBeInTheDocument()
     expect(read).toHaveBeenCalledWith('pcr')
     expect(screen.getByText(/19 Nov.*10:30.*IST/)).toBeInTheDocument()
     expect(screen.getByText(/19 Nov.*11:30.*IST/)).toBeInTheDocument()

@@ -141,14 +141,14 @@ def test_a_slow_reading_never_delays_protection_or_entries(store, monkeypatch):
 
 
 def test_an_entry_assessment_uses_the_stored_reading_and_not_the_websocket(store, monkeypatch):
-    runner, clock, quotes = runner_at(store, ist(10, 0))
+    runner, clock, quotes = runner_at(store, ist(10, 20))
     history(monkeypatch, runner)
     runner.native.get_pcr = Mock(side_effect=AssertionError("websocket PCR used"))
     runner.refresh_pcr()
     clock.at = ist(10, 30)
     decision = runner.evaluate(clock.at)
     assert pcr_state(decision) != "UNAVAILABLE" and decision["pcr"]["value"] == 1.5
-    assert decision["pcr_readiness"]["slot"] == "2026-11-19T09:30:00+05:30"
+    assert decision["pcr_readiness"]["slot"] == "2026-11-19T10:20:00+05:30"
     assert len(quotes.calls) == 1
 
 
@@ -259,7 +259,7 @@ def test_the_page_reads_the_pcr_state(store, client, monkeypatch):
     assert client.get("/api/nifty-algo/pcr").json["data"] == {
         "value": 1.5,
         "taken_at": ist(10, 30, 4).isoformat(),
-        "next_reading_at": "2026-11-19T11:30:00+05:30",
+        "next_reading_at": "2026-11-19T10:40:00+05:30",
         "reason": None,
     }
 
@@ -292,24 +292,24 @@ def replayed(frame, at=NOW):
 
 
 def test_replay_applies_the_scheduled_validity_and_levels():
-    pcr = scheduled(1.2, ist(9, 30), ist(9, 31))
+    pcr = scheduled(1.2, ist(10, 20), ist(10, 21))
     decision = replayed(recorded(pcr))
     assert decision["eligible"], decision["reasons"]
-    assert decision["pcr"]["slot"] == "2026-11-19T09:30:00+05:30"
+    assert decision["pcr"]["slot"] == "2026-11-19T10:20:00+05:30"
     events = [recorded(pcr), *tape()[1:]]
     document = CONFIG.model_dump(mode="json")
     result = replay.compare(events, document, document, splits())
     assert result["variants"][1]["splits"][0]["performance"]["trades"] == 1
-    assert pcr_state(replayed(recorded(scheduled(0.9, ist(9, 30), ist(9, 31))))) == "FAIL"
+    assert pcr_state(replayed(recorded(scheduled(0.9, ist(10, 20), ist(10, 21))))) == "FAIL"
     # Without a slot the websocket reading of an older recording is not usable.
     plain = PCR(value=2, kind="OI", scope="S", source_time=NOW, coverage=1, verified=True)
     assert pcr_state(replayed(recorded(plain))) == "UNAVAILABLE"
 
 
 def test_replay_refuses_a_reading_recorded_before_it_was_available():
-    pcr = scheduled(2, ist(9, 30), ist(9, 31))
+    pcr = scheduled(2, ist(10, 20), ist(10, 21))
     with pytest.raises(ValueError, match="PCR availability"):
-        replayed(recorded(pcr, available=ist(9, 30, 30)))
+        replayed(recorded(pcr, available=ist(10, 20, 30)))
     late = scheduled(2, ist(10, 30), NOW + timedelta(seconds=1))
     with pytest.raises(ValueError, match="PCR availability"):
         replayed(recorded(late))

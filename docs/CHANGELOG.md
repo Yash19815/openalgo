@@ -20,6 +20,18 @@ fix, live in [docs/releases](releases/).
 - No trading rule, calculation, API or database table changed. Details:
   [NIFTY changelog](nifty-algo/CHANGELOG.md).
 
+### NIFTY algo: strategy 3.5.0
+
+- **The put-call ratio is read every 10 minutes**, from 09:30 to 14:40 IST,
+  instead of once an hour. A reading is used until 10 minutes after the next one
+  is due, and the last one until the entry window closes. No other rule changes.
+- **On upgrade**, a saved 3.4.0 configuration moves to 3.5.0 with every setting
+  kept, once no position is open and no order is pending. Entries stay paused
+  until you start them again. Still paper only.
+- **Your broker is asked for the option quotes much more often** (32 times a day
+  instead of 6). This has not been tried against a real broker session. Details:
+  [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: strategy 3.4.0
 
 - **New entry rules, still paper only.** The put-call ratio is now read once an
