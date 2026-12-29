@@ -18,7 +18,7 @@ export function PcrPanel() {
   return (
     <Section
       title="Put-call ratio (PCR)"
-      description="Read from option open interest once an hour. New entries use the latest reading."
+      description="Read from option open interest every 10 minutes. New entries use the latest reading."
     >
       {query.isPending ? (
         <Loading label="Loading put-call ratio" rows={1} />

@@ -16,7 +16,7 @@ from pydantic import (
 
 from .models import Model
 
-CURRENT_STRATEGY_VERSION = "3.4.0"
+CURRENT_STRATEGY_VERSION = "3.5.0"
 # Strategy versions whose stored records (held protection, pending orders,
 # research manifests, replay baselines) still load and replay with their own
 # rules. None of them may evaluate a new entry: see active_configuration.
@@ -35,7 +35,9 @@ MAX_MACD_CROSSOVER_AGE = 2
 
 class StrategyConfig(Model):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
-    strategy_version: Literal["3.1.0", "3.2.0", "3.3.0", "3.4.0"] = CURRENT_STRATEGY_VERSION
+    strategy_version: Literal["3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0"] = (
+        CURRENT_STRATEGY_VERSION
+    )
     confidence_method: Literal["five-indicator-v1", "five-indicator-v2-pinned"] = (
         "five-indicator-v2-pinned"
     )
@@ -306,6 +308,11 @@ def migrate_configuration(
     if target_version not in ("3.2.0", CURRENT_STRATEGY_VERSION):
         raise ValueError("Unsupported migration target")
     version = values.get("strategy_version", "1.0.0")
+    if version == "3.4.0":
+        # 3.5.0 changes only when the PCR is read, so every setting is kept.
+        if target_version != CURRENT_STRATEGY_VERSION:
+            raise ValueError("Unsupported migration target")
+        return active_configuration({**values, "strategy_version": CURRENT_STRATEGY_VERSION})
     if version not in ("1.0.0", "2.0.0", "3.0.0", *LEGACY_STRATEGY_VERSIONS):
         return active_configuration(values)
     if version == "3.3.0" and target_version != CURRENT_STRATEGY_VERSION:
@@ -313,7 +320,7 @@ def migrate_configuration(
     changed = dict(values)
     if target_version == CURRENT_STRATEGY_VERSION:
         # Owner request, 2026-12-25: 3.4.0 switches these confirmations on for
-        # every migrated record. A trader can switch one off again afterwards.
+        # every record older than 3.4.0. A trader can switch one off again afterwards.
         changed.update(
             macd_zero_required=True,
             previous_candle_break=True,

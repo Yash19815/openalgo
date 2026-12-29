@@ -1,5 +1,27 @@
 # NIFTY ALGO changelog
 
+## 0.9.0 — 2026-12-29 (unreleased)
+
+Strategy 3.5.0. Only the timing of the put-call ratio changes.
+
+### Changed
+
+- Take the put-call ratio every 10 minutes from 09:30 to 14:40 IST, on trading
+  days, instead of once an hour.
+- A reading is used until 10 minutes after the next one is due, never on another
+  day. The 14:40 reading is used until the entry window closes.
+- PCR levels, the contracts covered, the checks, the retry timing, entry and exit
+  rules, risk limits and sandbox-only execution are unchanged.
+
+### Upgrade
+
+- A saved 3.4.0 configuration moves to 3.5.0 with every setting kept, once no
+  position is open and no order is pending. Entries are paused until you start
+  them again. There is no database migration.
+- Stored 3.4.0 records keep their hourly readings and 15-minute allowance.
+- The broker is asked for the whole expiry 32 times a day instead of 6. This has
+  not been tried against a real broker session.
+
 ## 0.8.0 — 2026-12-25 (unreleased)
 
 Strategy 3.4.0. The 3.4.0 PCR levels, the MACD zero line and the candle and volume

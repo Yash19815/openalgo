@@ -234,9 +234,11 @@ def confirmed_frame(at=NOW):
             volume=1200 if minute >= 70 else 1000,
         )
         previous_close = close
-    # The 09:30 reading, available from the completion of its fetch.
-    completed = (at - timedelta(minutes=59)).isoformat()
-    row["payload"]["pcr"].update(slot=(at - timedelta(hours=1)).isoformat(), source_time=completed)
+    # The 10:20 reading, available from the completion of its fetch.
+    completed = (at - timedelta(minutes=9)).isoformat()
+    row["payload"]["pcr"].update(
+        slot=(at - timedelta(minutes=10)).isoformat(), source_time=completed
+    )
     row["payload"]["pcr_available_at"] = completed
     return row
 

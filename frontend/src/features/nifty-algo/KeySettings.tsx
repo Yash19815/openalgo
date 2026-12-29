@@ -117,7 +117,7 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
         kind: 'integer',
         min: 1,
         max: 90,
-        help: 'Applies to a live reading. The scheduled hourly reading is used until the next one.',
+        help: 'Applies to a live reading. Scheduled readings are taken every 10 minutes and do not use this limit.',
       },
       {
         key: 'pcr_max_skew_seconds',
@@ -532,7 +532,7 @@ export function KeySettings({
 
   return (
     <div className="space-y-6">
-      {value.strategy_version !== '3.4.0' && (
+      {value.strategy_version !== '3.5.0' && (
         <Alert variant="warning">
           <AlertDescription className="space-y-3">
             <p>
@@ -546,23 +546,28 @@ export function KeySettings({
               onClick={() =>
                 onChange({
                   ...value,
-                  // 3.3.0 already uses these inputs, so its own values are kept.
-                  ...(value.strategy_version !== '3.3.0' && {
+                  // 3.3.0 and 3.4.0 already use these inputs, so their own values are kept.
+                  ...(!['3.3.0', '3.4.0'].includes(String(value.strategy_version)) && {
                     confidence_method: 'five-indicator-v2-pinned',
                     atr_period: 20,
                     atr_multiplier: 2,
                     crossover_freshness: Math.min(Number(value.crossover_freshness ?? 2), 2),
                   }),
-                  strategy_version: '3.4.0',
-                  macd_zero_required: true,
-                  previous_candle_break: true,
-                  volume_confirmation: true,
+                  strategy_version: '3.5.0',
+                  // 3.4.0 already has these rules, so the trader's switches are kept.
+                  ...(value.strategy_version !== '3.4.0' && {
+                    macd_zero_required: true,
+                    previous_candle_break: true,
+                    volume_confirmation: true,
+                  }),
                 })
               }
             >
-              {value.strategy_version === '3.3.0'
-                ? 'Review 3.4.0 entry rules'
-                : 'Review approved 20/2 upgrade'}
+              {value.strategy_version === '3.4.0'
+                ? 'Review 3.5.0 update'
+                : value.strategy_version === '3.3.0'
+                  ? 'Review 3.5.0 entry rules'
+                  : 'Review approved 20/2 upgrade'}
             </Button>
           </AlertDescription>
         </Alert>

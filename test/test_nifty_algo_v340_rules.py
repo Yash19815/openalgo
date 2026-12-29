@@ -27,7 +27,7 @@ from services.nifty_algo.signal_engine import Rules
 from test.nifty_v340_fixtures import SIGNAL_AT, TOKEN, signal_bars
 
 USER = "v340-owner"
-SLOT = SIGNAL_AT - timedelta(minutes=30)  # 09:30 IST; the signal candle ends at 10:00.
+SLOT = SIGNAL_AT - timedelta(minutes=10)  # 09:50 IST; the signal candle ends at 10:00.
 
 
 def scheduled(value, **changes):
@@ -77,7 +77,7 @@ BOTH = pytest.mark.parametrize("direction", (1, -1), ids=("CE", "PE"))
 
 def test_current_version_defaults_switch_on_the_three_confirmations():
     config = StrategyConfig()
-    assert config.strategy_version == CURRENT_STRATEGY_VERSION == "3.4.0"
+    assert config.strategy_version == CURRENT_STRATEGY_VERSION == "3.5.0"
     assert LEGACY_STRATEGY_VERSIONS == ("3.1.0", "3.2.0", "3.3.0")
     assert config.macd_zero_required and config.previous_candle_break
     assert config.volume_confirmation and config.volume_lookback == 20
@@ -170,7 +170,7 @@ def test_an_unusable_pcr_blocks_both_sides(direction, pcr):
 
 
 def test_an_old_quote_age_does_not_expire_a_scheduled_reading():
-    """The reading is 30 minutes old, far beyond the 90-second websocket limit."""
+    """The reading is 10 minutes old, far beyond the 90-second websocket limit."""
     assert (SIGNAL_AT - scheduled(2).source_time).total_seconds() > 90
     assert evaluate(1)["eligible"]
 
@@ -275,7 +275,7 @@ def test_migration_from_3_3_0_switches_on_the_rules_and_keeps_every_other_settin
     )
     migrated = migrate_configuration(saved).model_dump(mode="json")
     switched = {
-        "strategy_version": "3.4.0",
+        "strategy_version": "3.5.0",
         "macd_zero_required": True,
         "previous_candle_break": True,
         "volume_confirmation": True,
@@ -291,7 +291,7 @@ def test_older_versions_migrate_through_to_the_current_rules():
             "stt_sell_rate": "0.0015",
         }
         migrated = migrate_configuration(saved)
-        assert migrated.strategy_version == "3.4.0"
+        assert migrated.strategy_version == "3.5.0"
         assert migrated.macd_zero_required and migrated.previous_candle_break
         assert migrated.volume_confirmation
 
@@ -324,7 +324,7 @@ def test_the_store_migrates_a_flat_3_3_0_account_once(store):
     legacy_state(store)
     state_row = store.read(USER)
     assert state_row["state"] == "PAUSED"
-    assert state_row["configuration"]["strategy_version"] == "3.4.0"
+    assert state_row["configuration"]["strategy_version"] == "3.5.0"
     assert state_row["configuration"]["adx_min"] == 30
     assert state_row["configuration"]["volume_confirmation"] is True
     assert store.events(USER, kind="configuration_migration")[0]["payload"]["from"] == "3.3.0"
@@ -367,4 +367,4 @@ def test_open_exposure_postpones_the_migration_and_keeps_its_own_rules(store, ex
         store.change(USER, state_row["revision"], configuration=StrategyConfig())
     with store.sessions.begin() as db:
         db.query(type(row)).filter_by(user_id=USER).delete()
-    assert store.read(USER)["configuration"]["strategy_version"] == "3.4.0"
+    assert store.read(USER)["configuration"]["strategy_version"] == "3.5.0"

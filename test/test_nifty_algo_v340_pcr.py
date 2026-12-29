@@ -1,4 +1,7 @@
-"""Scheduled PCR readings: slots, retries, validity and rejection. Fake quotes only."""
+"""Scheduled PCR readings: slots, retries, validity and rejection. Fake quotes only.
+
+The hourly timing cases are pinned to 3.4.0; 3.5.0 timing is in test_nifty_algo_v350_pcr.
+"""
 
 import threading
 from datetime import UTC, datetime, timedelta
@@ -15,6 +18,8 @@ from test.test_nifty_algo_paper_executor import store as feature_store  # noqa: 
 from test.test_nifty_algo_pipeline import master_rows
 
 CONFIG = StrategyConfig()
+# Stored 3.4.0 records keep their hourly slots and 15-minute grace.
+HOURLY = StrategyConfig(strategy_version="3.4.0")
 FULL = {("CE", 25000): 100, ("PE", 25000): 200, ("CE", 25100): 300, ("PE", 25100): 400}
 
 
@@ -131,7 +136,7 @@ def test_each_slot_takes_one_reading_when_it_is_due(store, hour):
 def test_a_whole_session_takes_exactly_six_readings(store):
     schedule, clock, quotes = build(store, ist(9, 15))
     while clock.at < ist(15, 41):
-        schedule.refresh(CONFIG)
+        schedule.refresh(HOURLY)
         clock.at += timedelta(seconds=5)
     assert [at.astimezone(IST).strftime("%H:%M") for at in quotes.started] == [
         "09:30",
@@ -166,24 +171,24 @@ def test_a_slot_outside_a_shortened_session_is_not_read(store, monkeypatch):
         pcr_schedule, "nifty_session", lambda *a, **k: {"status": "TRADING", "window": window}
     )
     schedule, clock, quotes = build(store, ist(11, 5))
-    assert schedule.refresh(CONFIG) is None and quotes.calls == []
+    assert schedule.refresh(HOURLY) is None and quotes.calls == []
     clock.at = ist(12, 30)
-    assert schedule.refresh(CONFIG) is None and quotes.calls == []
+    assert schedule.refresh(HOURLY) is None and quotes.calls == []
 
 
 def test_a_mid_session_start_reads_the_current_slot_at_once(store):
     schedule, _, quotes = build(store, ist(11, 47))
-    assert schedule.refresh(CONFIG)["slot"] == ist(11, 30).astimezone(IST).isoformat()
+    assert schedule.refresh(HOURLY)["slot"] == ist(11, 30).astimezone(IST).isoformat()
     assert len(quotes.calls) == 1
 
 
 def test_a_restart_reuses_the_stored_reading_of_the_current_slot(store):
-    build(store, ist(11, 31))[0].refresh(CONFIG)
+    build(store, ist(11, 31))[0].refresh(HOURLY)
     restarted, clock, quotes = build(store, ist(12, 10))
-    assert restarted.refresh(CONFIG) is None and quotes.calls == []
-    assert value_at(store, clock.at) == 1.5
+    assert restarted.refresh(HOURLY) is None and quotes.calls == []
+    assert value_at(store, clock.at, HOURLY) == 1.5
     clock.at = ist(12, 30)
-    assert restarted.refresh(CONFIG)["slot"] == ist(12, 30).astimezone(IST).isoformat()
+    assert restarted.refresh(HOURLY)["slot"] == ist(12, 30).astimezone(IST).isoformat()
 
 
 @pytest.mark.parametrize(
@@ -268,11 +273,11 @@ def test_only_one_fetch_per_user_runs_at_a_time(store):
 
 def test_the_previous_reading_serves_until_fifteen_minutes_past_the_next_slot(store):
     schedule, clock, quotes = build(store, ist(10, 30))
-    schedule.refresh(CONFIG)
+    schedule.refresh(HOURLY)
     clock.at, quotes.failing = ist(11, 30), True
-    schedule.refresh(CONFIG)
-    assert value_at(store, ist(11, 44, 59)) == 1.5
-    result = read(store, USER, CONFIG, ist(11, 45))
+    schedule.refresh(HOURLY)
+    assert value_at(store, ist(11, 44, 59), HOURLY) == 1.5
+    result = read(store, USER, HOURLY, ist(11, 45))
     assert result["pcr"] is None and result["reason"] == "PCR_QUOTES_UNAVAILABLE"
 
 
@@ -286,23 +291,23 @@ def test_a_reading_is_not_visible_before_its_fetch_completed(store):
 
 def test_a_new_reading_replaces_the_previous_one_only_once_it_is_available(store):
     schedule, clock, quotes = build(store, ist(9, 30))
-    schedule.refresh(CONFIG)
+    schedule.refresh(HOURLY)
     clock.at = ist(10, 30)
     quotes.edit = lambda results: [
         row | {"data": {"oi": 9 if row["symbol"].endswith("PE") else 10}} for row in results
     ]
-    schedule.refresh(CONFIG)
-    assert value_at(store, ist(10, 30, 3)) == 1.5
-    assert value_at(store, ist(10, 30, 4)) == 0.9
+    schedule.refresh(HOURLY)
+    assert value_at(store, ist(10, 30, 3), HOURLY) == 1.5
+    assert value_at(store, ist(10, 30, 4), HOURLY) == 0.9
 
 
 def test_the_last_reading_ends_with_the_entry_window(store):
     schedule, _, _ = build(store, ist(14, 30))
-    schedule.refresh(CONFIG)
-    assert value_at(store, ist(14, 44, 59)) == 1.5
-    result = read(store, USER, CONFIG, ist(14, 45))
+    schedule.refresh(HOURLY)
+    assert value_at(store, ist(14, 44, 59), HOURLY) == 1.5
+    result = read(store, USER, HOURLY, ist(14, 45))
     assert result["pcr"] is None and result["reason"] == "PCR_ENTRY_WINDOW_CLOSED"
-    earlier = StrategyConfig(entry_before="14:40")
+    earlier = StrategyConfig(strategy_version="3.4.0", entry_before="14:40")
     assert value_at(store, ist(14, 39, 59), earlier) == 1.5
     assert value_at(store, ist(14, 40), earlier) is None
 
@@ -458,7 +463,7 @@ def test_status_shows_the_value_its_time_and_the_next_reading(store):
     assert status(store, USER, CONFIG, ist(10, 40), monitoring=True) == {
         "value": 1.5,
         "taken_at": ist(10, 30, 4).isoformat(),
-        "next_reading_at": "2026-11-19T11:30:00+05:30",
+        "next_reading_at": "2026-11-19T10:50:00+05:30",
         "reason": None,
     }
 
@@ -468,8 +473,8 @@ def test_status_shows_the_value_its_time_and_the_next_reading(store):
     (
         (ist(9, 20), True, "PCR_FIRST_READING_PENDING", "2026-11-19T09:30:00+05:30"),
         (ist(9, 20), False, "PCR_MONITOR_DISCONNECTED", "2026-11-19T09:30:00+05:30"),
-        (ist(10, 0), True, "PCR_READING_DUE", "2026-11-19T10:30:00+05:30"),
-        (ist(10, 0), False, "PCR_MONITOR_DISCONNECTED", "2026-11-19T10:30:00+05:30"),
+        (ist(10, 0), True, "PCR_READING_DUE", "2026-11-19T10:10:00+05:30"),
+        (ist(10, 0), False, "PCR_MONITOR_DISCONNECTED", "2026-11-19T10:10:00+05:30"),
         # Friday after the window: Monday is the next trading day.
         (ist(14, 50, day=20), True, "PCR_ENTRY_WINDOW_CLOSED", "2026-11-23T09:30:00+05:30"),
         (ist(11, 0, day=21), True, "PCR_MARKET_CLOSED", "2026-11-23T09:30:00+05:30"),

@@ -165,8 +165,8 @@ def assess(native, now=NOW, rows=None, config=None, pcr_reader=None):
 
 
 def assess_confirmed(native, now=NOW, rows=None, config=None):
-    """The current rules, with the 09:30 PCR reading and a rise in volume on the last candle."""
-    slot = NOW - timedelta(hours=1)
+    """The current rules, with a PCR reading ten minutes old and a rise in volume on the last candle."""
+    slot = now - timedelta(minutes=10)
     reading = ScheduledPCR(
         value=2,
         kind="OI",

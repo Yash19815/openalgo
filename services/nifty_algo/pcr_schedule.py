@@ -1,7 +1,10 @@
-"""Scheduled NIFTY put-call ratio readings for strategy 3.4.0.
+"""Scheduled NIFTY put-call ratio readings for strategy 3.4.0 and later.
 
-One reading of the complete option chain is fetched over REST for each hourly
-slot. A reading carries the time its fetch completed, which is when it became
+One reading of the complete option chain is fetched over REST for each slot:
+every 10 minutes from 09:30 to 14:40 IST. A stored 3.4.0 record keeps its own
+hourly slots at half past, so its decisions replay unchanged.
+
+A reading carries the time its fetch completed, which is when it became
 available here. It is never an exchange timestamp: the broker reply states none.
 """
 
@@ -14,14 +17,16 @@ from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
 from .calendar import next_eligible_session, nifty_session
-from .config import LEGACY_STRATEGY_VERSIONS
+from .config import CURRENT_STRATEGY_VERSION
 from .indicators import pcr as complete_pcr
 from .models import PCR, Quote
 from .safe_logging import log_failure
 
 IST = ZoneInfo("Asia/Kolkata")
-SLOT_TIMES = tuple(time(hour, 30) for hour in range(9, 15))
-GRACE = timedelta(minutes=15)
+SLOT_TIMES = tuple(time(*divmod(minute, 60)) for minute in range(9 * 60 + 30, 14 * 60 + 41, 10))
+GRACE = timedelta(minutes=10)
+HOURLY_SLOT_TIMES = tuple(time(hour, 30) for hour in range(9, 15))  # 3.4.0
+HOURLY_GRACE = timedelta(minutes=15)
 QUICK_RETRIES = 3
 READING, FAILURE = "pcr_reading", "pcr_reading_failed"
 _FETCHES = KeyedLocks(name="nifty-pcr-fetch")
@@ -50,13 +55,25 @@ class ScheduledPCR(PCR):
         return self
 
 
+def _timetable(config):
+    """The slots and grace of the configuration's own strategy version."""
+    if config.strategy_version == "3.4.0":
+        return HOURLY_SLOT_TIMES, HOURLY_GRACE
+    return SLOT_TIMES, GRACE
+
+
 def valid_until(slot, config):
-    """End of a slot's validity: 15 minutes past the next slot, never overnight."""
+    """End of a slot's validity: the grace past the next slot, never overnight.
+
+    The grace is 10 minutes (15 for a 3.4.0 record). The day's last reading is
+    valid until the entry window closes.
+    """
     slot = slot.astimezone(IST)
-    following = SLOT_TIMES.index(slot.time()) + 1
-    if following == len(SLOT_TIMES):
+    slots, grace = _timetable(config)
+    following = slots.index(slot.time()) + 1
+    if following == len(slots):
         return datetime.combine(slot.date(), config.entry_before, IST)
-    return datetime.combine(slot.date(), SLOT_TIMES[following], IST) + GRACE
+    return datetime.combine(slot.date(), slots[following], IST) + grace
 
 
 def usable(pcr, now, config):
@@ -66,6 +83,7 @@ def usable(pcr, now, config):
         and pcr.kind == config.pcr_kind
         and pcr.coverage == 1
         and pcr.verified
+        and pcr.slot.astimezone(IST).time() in _timetable(config)[0]
         and pcr.source_time <= now < valid_until(pcr.slot, config)
     )
 
@@ -73,7 +91,7 @@ def usable(pcr, now, config):
 def current_slot(now, config):
     """The latest slot already due today, while its reading can still be used."""
     local = now.astimezone(IST)
-    due = [at for at in SLOT_TIMES if at <= local.time()]
+    due = [at for at in _timetable(config)[0] if at <= local.time()]
     if not due:
         return None
     slot = datetime.combine(local.date(), due[-1], IST)
@@ -121,7 +139,7 @@ def _unavailable(store, user_id, config, now):
         return "PCR_CALENDAR_UNCONFIRMED"
     if session["status"] != "TRADING":
         return "PCR_MARKET_CLOSED"
-    if now.astimezone(IST).time() < SLOT_TIMES[0]:
+    if now.astimezone(IST).time() < _timetable(config)[0][0]:
         return "PCR_FIRST_READING_PENDING"
     slot = current_slot(now, config)
     if slot is None:
@@ -165,13 +183,13 @@ def read(store, user_id, config, now):
     }
 
 
-def _next_slot(store, user_id, now):
+def _next_slot(store, user_id, config, now):
     local = now.astimezone(IST)
     day = local.date()
     try:
         while True:
             window = nifty_session(user_id, day, store=store)["window"]
-            for at in SLOT_TIMES:
+            for at in _timetable(config)[0]:
                 slot = datetime.combine(day, at, IST)
                 if window and slot > local and window[0] <= slot < window[1]:
                     return slot.isoformat()
@@ -182,7 +200,7 @@ def _next_slot(store, user_id, now):
 
 def status(store, user_id, config, now, *, monitoring):
     """What the page shows: the usable reading, or why there is none."""
-    if config.strategy_version in LEGACY_STRATEGY_VERSIONS:
+    if config.strategy_version != CURRENT_STRATEGY_VERSION:
         return {
             "value": None,
             "taken_at": None,
@@ -196,7 +214,7 @@ def status(store, user_id, config, now, *, monitoring):
     return {
         "value": current["pcr"].value if current["pcr"] else None,
         "taken_at": current.get("completed_at"),
-        "next_reading_at": _next_slot(store, user_id, now),
+        "next_reading_at": _next_slot(store, user_id, config, now),
         "reason": reason,
     }
 
