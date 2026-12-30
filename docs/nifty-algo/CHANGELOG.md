@@ -2,8 +2,9 @@
 
 ## 0.10.0 — 2026-12-30 (unreleased)
 
-Strategy 3.6.0. Only the age limit of the MACD crossover changes. The new rule is a
-paper-trading hypothesis and has not been shown to be profitable.
+Strategy 3.6.0. The age limit of the MACD crossover changes, and two loss limits may be
+set higher. The new rule is a paper-trading hypothesis and has not been shown to be
+profitable.
 
 ### Changed
 
@@ -16,8 +17,16 @@ paper-trading hypothesis and has not been shown to be profitable.
 - Reason: to collect paper trades faster. On 56 past days a limit of 5 candles gave
   exactly the same signals as the limit of 2, on 15 days. Without a limit there was a
   signal on 36 days. This counts signals, not results.
-- Every other entry rule, the 10-minute put-call ratio, exits, risk limits, lot
+- Every other entry rule, the 10-minute put-call ratio, exits, other risk limits, lot
   rules, one trade a day and sandbox-only execution are unchanged.
+- `max_planned_loss` may be set from 0 to 900 (was 400) and `monthly_loss_limit` from
+  0 to 10000 (was 2000). The defaults stay 400 and 2000. The owner accepts a planned
+  loss of up to 900 a trade in paper trading only.
+- Reason: with the 8% stop, one lot of 65 fits a planned loss of 400 only up to an ask
+  of about 63.65, and ATM options usually cost more. At 900 it fits up to about 157.40.
+  A dearer option is still refused with `PLANNED_LOSS_LIMIT`, when the order is planned
+  and again when it is filled.
+- The same limit allows more lots of a cheaper option, within the unchanged lot rules.
 - The strength method is unchanged. A crossover 3 or more candles old earns no
   recency points, so such an entry scores up to 10 points lower than a fresh one
   and may be allowed fewer lots.
@@ -31,6 +40,11 @@ paper-trading hypothesis and has not been shown to be profitable.
   database migration.
 - Stored records of older versions keep their own limit, identity and decisions,
   and refuse a null limit.
+- No saved loss limit is changed. Enter the new values on the Settings page. A saved
+  3.6.0 record at 400 and 2000 keeps its identity.
+- Versions 3.1.0 to 3.5.0 keep their ceilings of 400 and 2000. Moving an older record
+  to 3.6.0 never brings in more than 400 and 2000.
+- A monthly lock already in force stays until the next month, whatever the new limit.
 - To keep the earlier rule, set the limit to 2 after the upgrade. A limit saved in
   3.6.0 is not changed again.
 

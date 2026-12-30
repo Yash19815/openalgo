@@ -171,7 +171,8 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
         label: 'Largest planned loss per trade (₹)',
         kind: 'decimal',
         min: 0,
-        max: 400,
+        max: 900,
+        help: 'Values above 400 are for paper trading only.',
       },
       {
         key: 'planned_loss_buffer',
@@ -198,7 +199,7 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
         label: 'Monthly loss limit (₹)',
         kind: 'decimal',
         min: 0,
-        max: 2000,
+        max: 10_000,
       },
       {
         key: 'monthly_profit_target',
@@ -304,6 +305,12 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
     ],
   },
 ]
+
+/** Versions before 3.6.0 keep their own maximums. */
+const OLDER_LIMITS: Record<string, Partial<Setting>> = {
+  max_planned_loss: { max: 400, help: undefined },
+  monthly_loss_limit: { max: 2000 },
+}
 
 const WEIGHTS = ['Liquidity', 'Spread', 'Delta', 'Net reward-to-risk', 'Capital efficiency']
 const DEFAULT_WEIGHTS = ['30', '25', '15', '20', '10']
@@ -607,7 +614,13 @@ export function KeySettings({
       )}
 
       {GROUPS.map((group) => {
-        const settings = group.settings.filter(({ key }) => has(key))
+        const settings = group.settings
+          .filter(({ key }) => has(key))
+          .map((setting) =>
+            value.strategy_version === '3.6.0'
+              ? setting
+              : { ...setting, ...OLDER_LIMITS[setting.key] }
+          )
         const switches = settings.filter(({ kind }) => kind === 'switch')
         const inputs = settings.filter(({ kind }) => kind !== 'switch')
         if (!settings.length) return null

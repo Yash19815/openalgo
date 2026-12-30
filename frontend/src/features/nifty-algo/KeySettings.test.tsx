@@ -184,6 +184,36 @@ describe('SuperTrend structured settings', () => {
   })
 })
 
+describe('loss limit maximums', () => {
+  const plannedLoss = 'Largest planned loss per trade (₹)'
+  const monthlyLoss = 'Monthly loss limit (₹)'
+  const hint = 'Values above 400 are for paper trading only.'
+  const limits = { ...value, max_planned_loss: '400' }
+
+  it.each([
+    ['3.6.0', plannedLoss, 'max_planned_loss', '900', '900.01'],
+    ['3.6.0', monthlyLoss, 'monthly_loss_limit', '10000', '10000.01'],
+    ['3.5.0', plannedLoss, 'max_planned_loss', '400', '401'],
+    ['3.5.0', monthlyLoss, 'monthly_loss_limit', '2000', '2001'],
+  ])('%s allows "%s" up to its own maximum', (version, label, key, highest, above) => {
+    const stored = { ...limits, strategy_version: version }
+    const { rerender } = render(
+      <KeySettings value={{ ...stored, [key]: highest }} onChange={vi.fn()} />
+    )
+    expect(screen.getByLabelText(label)).toHaveAttribute('aria-invalid', 'false')
+    rerender(<KeySettings value={{ ...stored, [key]: above }} onChange={vi.fn()} />)
+    expect(screen.getByLabelText(label)).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(`${label}: Enter a number from 0 to ${highest}.`)).toBeInTheDocument()
+  })
+
+  it('says that a planned loss above 400 is for paper trading only', () => {
+    const { rerender } = render(<KeySettings value={limits} onChange={vi.fn()} />)
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    rerender(<KeySettings value={{ ...limits, strategy_version: '3.5.0' }} onChange={vi.fn()} />)
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+  })
+})
+
 describe('settings stored as fractions', () => {
   const rates = {
     ...value,

@@ -51,7 +51,7 @@ authority. Source times and receipt/availability times remain separate.
 The engine reuses Rules, Resolver, entry risk, Decimal costs, sizing, protection,
 mandatory exits and early-booking evidence. It enforces the pinned strategy's
 ₹20,000 seed, one primary fill per session, ATM/ITM, lot/capital constraints,
-10:30–14:45 entry window, 45-minute hold, mandatory exit, planned ₹400 loss,
+10:30–14:45 entry window, 45-minute hold, mandatory exit, saved planned-loss limit,
 ₹350 projected reward, monthly latches and next-eligible-session loss cooldown.
 A disables only the additional profit lock. B uses current protection. C allows
 only research indicator overrides; risk, costs and execution policy cannot vary.
