@@ -2,7 +2,9 @@
 
 Approved 2026-11-24. The crossover candle is age 0, so ages 0, 1 and 2 pass the
 R-MACD freshness condition and age 3 or older does not. Strategy 3.1.0 admitted
-age 3 (``cross_age <= 3``); 3.2.0 caps ``crossover_freshness`` at 2.
+age 3 (``cross_age <= 3``); 3.2.0 caps ``crossover_freshness`` at 2, and so does
+every version up to 3.5.0. The cases that depend on that cap are pinned to 3.5.0;
+the wider 3.6.0 window is in test_nifty_algo_v360_macd_window.
 
 The boundary cases run the real indicator and the real ``Rules.evaluate`` on
 deterministic synthetic candles: nothing here replaces the snapshot or the
@@ -25,7 +27,6 @@ from database.nifty_algo_db import NiftyConfiguration, NiftyEvent, NiftyState, N
 from services.nifty_algo import confidence as confidence_module
 from services.nifty_algo.config import (
     CURRENT_STRATEGY_VERSION,
-    MAX_MACD_CROSSOVER_AGE,
     StrategyConfig,
     active_configuration,
     migrate_configuration,
@@ -37,6 +38,8 @@ from services.nifty_algo.signal_engine import Rules, snapshot
 IST = ZoneInfo("Asia/Kolkata")
 TOKEN = "MACD-WINDOW-FUT"
 USER = "macd-window-user"
+# The last version with the three-candle window.
+THREE_CANDLES = StrategyConfig(strategy_version="3.5.0")
 
 
 def walk(seed, n=400):
@@ -76,8 +79,8 @@ def cases():
     """First (seed, index) at which the real MACD shows each age and direction.
 
     A case qualifies when the crossover direction equals the SuperTrend
-    direction and the histogram still agrees, so the age is the only thing
-    that can decide R-MACD.
+    direction, the histogram still agrees and the MACD line is on that side of
+    zero, so the age is the only thing that can decide R-MACD.
     """
     config = StrategyConfig()
     found = {}
@@ -95,9 +98,10 @@ def cases():
                 key not in found
                 and m["cross_direction"] == direction
                 and m["histogram"] * direction > 0
+                and m["line"] * direction > 0
             ):
                 found[key] = (seed, i)
-        if all((age, d) in found for age in range(5) for d in (1, -1)):
+        if all((age, d) in found for age in range(7) for d in (1, -1)):
             return found
     raise AssertionError("Deterministic fixture search did not cover every age")
 
@@ -122,7 +126,7 @@ def case_bars(age, direction):
 )
 def test_real_crossover_age_boundary(age, gate, direction):
     bars = case_bars(age, direction)
-    config = StrategyConfig()
+    config = THREE_CANDLES
     # The real indicator reports this age; the gate is not patched.
     actual = snapshot(bars, config)["macd"]
     assert actual["cross_age"] == age
@@ -138,14 +142,13 @@ def test_real_crossover_age_boundary(age, gate, direction):
 
 
 def test_default_window_is_the_latest_three_completed_candles():
-    config = StrategyConfig()
-    assert config.strategy_version == CURRENT_STRATEGY_VERSION == "3.5.0"
-    assert config.crossover_freshness == MAX_MACD_CROSSOVER_AGE == 2
-    assert StrategyConfig(crossover_freshness=0).crossover_freshness == 0
-    assert StrategyConfig(crossover_freshness=1).crossover_freshness == 1
+    assert THREE_CANDLES.crossover_freshness == 2
+    for stricter in (0, 1):
+        config = StrategyConfig(strategy_version="3.5.0", crossover_freshness=stricter)
+        assert config.crossover_freshness == stricter
     for wider in (3, 4, 20):
         with pytest.raises(ValidationError):
-            StrategyConfig(crossover_freshness=wider)
+            StrategyConfig(strategy_version="3.5.0", crossover_freshness=wider)
 
 
 def test_stricter_saved_window_still_narrows():
@@ -297,7 +300,7 @@ def test_legacy_record_replays_with_its_own_rule():
     assert legacy.version_id == StrategyConfig.model_validate(legacy_record()).version_id
     assert legacy.version_id != StrategyConfig().version_id
     assert macd_gate(evaluate(bars, bars[-1].end, legacy)) == "PASS"
-    assert macd_gate(evaluate(bars, bars[-1].end, StrategyConfig())) == "FAIL"
+    assert macd_gate(evaluate(bars, bars[-1].end, THREE_CANDLES)) == "FAIL"
 
 
 @pytest.mark.parametrize("freshness", (3, 4, 20))
@@ -312,7 +315,7 @@ def test_legacy_record_cannot_evaluate_new_entries(freshness):
 
 
 def test_current_version_cannot_claim_a_wider_window():
-    values = StrategyConfig().model_dump(mode="json") | {"crossover_freshness": 3}
+    values = StrategyConfig().model_dump(mode="json") | {"crossover_freshness": 6}
     with pytest.raises(ValidationError):
         StrategyConfig.model_validate(values)
     with pytest.raises(ValidationError):
@@ -400,7 +403,7 @@ def test_stored_legacy_configuration_migrates_with_history(store):
     state = store.read(USER)
     assert state["state"] == "PAUSED"
     assert state["configuration"]["strategy_version"] == CURRENT_STRATEGY_VERSION
-    assert state["configuration"]["crossover_freshness"] == 2
+    assert state["configuration"]["crossover_freshness"] == 5
     assert (
         state["configuration_id"]
         == StrategyConfig.model_validate(state["configuration"]).version_id

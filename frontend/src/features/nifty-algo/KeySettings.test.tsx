@@ -6,7 +6,7 @@ import { KeySettings } from './KeySettings'
 
 const value = {
   confidence_method: 'five-indicator-v2-pinned',
-  strategy_version: '3.5.0',
+  strategy_version: '3.6.0',
   atr_period: 20,
   atr_multiplier: 2,
   selection: 'ATM',
@@ -52,7 +52,7 @@ describe('SuperTrend structured settings', () => {
     render(<KeySettings value={legacy} onChange={onChange} />)
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Review approved 20/2 upgrade' }))
-    expect(onChange).toHaveBeenCalledWith({ ...value, crossover_freshness: 2, ...confirmations })
+    expect(onChange).toHaveBeenCalledWith({ ...value, crossover_freshness: 5, ...confirmations })
     expect(legacy.atr_period).toBe(10)
   })
 
@@ -68,20 +68,63 @@ describe('SuperTrend structured settings', () => {
       previous_candle_break: false,
     }
     render(<KeySettings value={saved} onChange={onChange} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Review 3.5.0 entry rules' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.6.0 entry rules' }))
     expect(onChange).toHaveBeenCalledWith({
       ...saved,
-      strategy_version: '3.5.0',
+      strategy_version: '3.6.0',
       ...confirmations,
     })
   })
 
-  it('moves 3.4.0 to 3.5.0 and changes no other setting', () => {
+  it.each([
+    ['3.4.0', 0, 0],
+    ['3.4.0', 1, 1],
+    ['3.4.0', 2, 5],
+    ['3.5.0', 0, 0],
+    ['3.5.0', 1, 1],
+    ['3.5.0', 2, 5],
+  ])('moves %s with a MACD window of %i to 3.6.0 with %i and keeps every other setting', (version, saved, expected) => {
     const onChange = vi.fn()
-    const saved = { ...value, strategy_version: '3.4.0', volume_confirmation: false }
-    render(<KeySettings value={saved} onChange={onChange} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Review 3.5.0 update' }))
-    expect(onChange).toHaveBeenCalledWith({ ...saved, strategy_version: '3.5.0' })
+    const stored = {
+      ...value,
+      strategy_version: version,
+      crossover_freshness: saved,
+      macd_zero_required: false,
+      volume_confirmation: false,
+    }
+    render(<KeySettings value={stored} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.6.0 update' }))
+    expect(onChange).toHaveBeenCalledWith({
+      ...stored,
+      strategy_version: '3.6.0',
+      crossover_freshness: expected,
+    })
+  })
+
+  it.each([
+    ['3.3.0', 2, 5],
+    ['3.2.0', 1, 1],
+    ['3.2.0', 2, 5],
+    ['3.1.0', 3, 5],
+  ])('gives %s with a MACD window of %i the window the server would: %i', (version, saved, expected) => {
+    const onChange = vi.fn()
+    const stored = { ...value, strategy_version: version, crossover_freshness: saved }
+    render(<KeySettings value={stored} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Review/ }))
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ strategy_version: '3.6.0', crossover_freshness: expected })
+    )
+  })
+
+  it.each([
+    [0, false],
+    [5, false],
+    [6, true],
+    [-1, true],
+  ])('checks a MACD crossover age of %i against the limits 0 to 5', (age, invalid) => {
+    render(<KeySettings value={{ ...value, crossover_freshness: age }} onChange={vi.fn()} />)
+    const input = screen.getByLabelText('Oldest MACD crossover (candles)')
+    expect(input.getAttribute('aria-invalid') === 'true').toBe(invalid)
   })
 
   it('offers no upgrade for the current version', () => {

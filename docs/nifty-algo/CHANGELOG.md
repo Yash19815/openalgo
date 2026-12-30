@@ -1,5 +1,36 @@
 # NIFTY ALGO changelog
 
+## 0.10.0 — 2026-12-30 (unreleased)
+
+Strategy 3.6.0. Only the age allowed for a MACD crossover changes. The wider window
+is a paper-trading hypothesis and has not been shown to be profitable.
+
+### Changed
+
+- Admit a MACD crossover up to 5 completed 5-minute candles old instead of 2. The
+  crossover candle is age 0, so ages 0 to 5 qualify and age 6 does not.
+  `crossover_freshness` defaults to 5 and accepts 0 to 5.
+- Reason: in 106 recorded checks from 28 to 30 December 2026 R-MACD never passed,
+  and in 86 of them the crossover was older than 2 candles. Those checks show why
+  entries were refused, not that the refused entries would have made money.
+- The crossover direction, histogram and zero-line conditions, every other entry
+  rule, the 10-minute put-call ratio, exits, risk limits, lot rules and
+  sandbox-only execution are unchanged.
+- The strength method is unchanged. A crossover 3 or more candles old earns no
+  recency points, so such an entry scores up to 10 points lower than a fresh one
+  and may be allowed fewer lots.
+
+### Upgrade
+
+- A saved 3.5.0, 3.4.0 or older configuration moves to 3.6.0 once no position is
+  open and no order is pending. A saved limit of 2 becomes 5; a stricter 0 or 1 is
+  kept. A 3.5.0 or 3.4.0 record keeps every other setting, including the zero-line
+  switch. Entries are paused until you start them again. There is no database
+  migration.
+- Stored records of older versions keep their own limit, identity and decisions.
+- To keep the narrower rule, set "Oldest MACD crossover (candles)" to 2 after the
+  upgrade. A 2 saved in 3.6.0 is not changed again.
+
 ## 0.9.0 — 2026-12-29 (unreleased)
 
 Strategy 3.5.0. Only the timing of the put-call ratio changes.

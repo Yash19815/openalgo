@@ -47,8 +47,8 @@ def session(store, config):
     return [hhmm(at) for at in quotes.started]
 
 
-def test_the_new_version_is_3_5_0_and_3_4_0_is_not_a_websocket_version():
-    assert CONFIG.strategy_version == CURRENT_STRATEGY_VERSION == "3.5.0"
+def test_the_current_version_and_3_4_0_are_not_websocket_versions():
+    assert CONFIG.strategy_version == CURRENT_STRATEGY_VERSION == "3.6.0"
     assert LEGACY_STRATEGY_VERSIONS == ("3.1.0", "3.2.0", "3.3.0")
 
 
@@ -214,10 +214,10 @@ def saved_340():
     )
 
 
-def test_migration_from_3_4_0_keeps_every_user_setting():
+def test_migration_from_3_4_0_keeps_every_user_setting_but_the_old_macd_maximum():
     saved = saved_340().model_dump(mode="json")
     migrated = migrate_configuration(saved).model_dump(mode="json")
-    assert migrated == saved | {"strategy_version": "3.5.0"}
+    assert migrated == saved | {"strategy_version": "3.6.0", "crossover_freshness": 5}
 
 
 def account_340(store):
@@ -234,7 +234,7 @@ def test_a_flat_3_4_0_account_migrates_once(store):
     account_340(store)
     row = store.read(USER)
     assert row["state"] == "PAUSED"
-    assert row["configuration"]["strategy_version"] == "3.5.0"
+    assert row["configuration"]["strategy_version"] == "3.6.0"
     assert row["configuration"]["volume_lookback"] == 7
     assert store.events(USER, kind="configuration_migration")[0]["payload"]["from"] == "3.4.0"
     assert store.read(USER)["revision"] == row["revision"]
@@ -273,4 +273,4 @@ def test_open_exposure_postpones_the_3_4_0_migration(store, exposure):
     assert row["configuration"]["strategy_version"] == "3.4.0"
     with store.sessions.begin() as db:
         db.query(type(record)).filter_by(user_id=USER).delete()
-    assert store.read(USER)["configuration"]["strategy_version"] == "3.5.0"
+    assert store.read(USER)["configuration"]["strategy_version"] == "3.6.0"

@@ -1,6 +1,6 @@
 # Strategy assumptions and rule provenance
 
-Current strategy configuration: 3.5.0. The strategy is a research hypothesis, not a
+Current strategy configuration: 3.6.0. The strategy is a research hypothesis, not a
 calibrated probability model or a claim of historical profitability.
 
 The current phase requirements in PAPER_SYSTEM_DESIGN.md supersede the older
@@ -15,7 +15,7 @@ later changes.
 - Profit target: a deterministic strength-sensitive percentage between 10% and 15% of entry premium.
 - Five mandatory gates, completed 5-minute entries and 15-minute confirmation, independent risk approval, long NIFTY CE/PE only, isolated paper execution.
 
-## Entry rules in 3.5.0
+## Entry rules in 3.6.0
 
 Provenance: the 3.4.0 PCR levels, the MACD zero line and the candle and volume
 confirmation come from a secondary summary of the video. They are not verified
@@ -25,13 +25,14 @@ times, the retry timing, the validity allowance and the 20-candle volume
 average are the owner's implementation choices, not claims about the video.
 Every rule below remains a research assumption.
 
-| Rule | 3.4.0 and 3.5.0 | 3.3.0 and earlier |
+| Rule | 3.4.0 to 3.6.0 | 3.3.0 and earlier |
 | --- | --- | --- |
 | PCR source | One reading over REST per slot: every 10 minutes from 09:30 to 14:40 IST (3.4.0: hourly, 09:30 to 14:30) | Websocket quotes at most 90 seconds old and 5 seconds apart |
 | PCR below 1.0 | CE blocked, PE allowed | The same |
 | PCR from 1.0 to below 1.5 | Neutral: both sides allowed, no PCR points | Both sides blocked |
 | PCR 1.5 and above | CE allowed, PE blocked | The same |
 | MACD zero line (`macd_zero_required`) | On by default: CE above zero, PE below zero | Off by default |
+| MACD crossover age (`crossover_freshness`) | At most 5 completed candles (3.4.0 and 3.5.0: at most 2) | At most 2 (3.1.0: 3 by default) |
 | Previous candle (`previous_candle_break`) | On by default: CE closes above the previous high, PE below the previous low | Off by default |
 | Volume (`volume_confirmation`, `volume_lookback`) | On by default: the latest closed 5-minute futures candle has more volume than the average of the 20 closed candles before it | No such rule |
 
@@ -64,14 +65,19 @@ fetched on a closed day, outside the session, or by Assess native history.
 counts closed candles, not candles of today. A missing or invalid volume makes
 the rule unavailable and blocks the entry.
 
-**Moving from 3.4.0.** Only the reading times and the allowance change. The
-migration keeps every setting, waits until there is no open position and no
-pending order, and leaves entries paused. More readings mean more quote requests
+**Moving from 3.5.0.** Only the MACD crossover window changes. A saved
+`crossover_freshness` of 2, the old maximum, becomes 5. A stricter 0 or 1 is the
+trader's choice and is kept, and so is every other setting, including the
+zero-line switch. The migration waits until there is no open position and no
+pending order, and leaves entries paused. Older records that can migrate follow
+the same rule for this setting.
+
+**Moving from 3.4.0.** The reading times and the allowance change as well. More readings mean more quote requests
 to the broker (32 a day instead of 6); this has not been tried against a real
 broker session.
 
 **Moving from 3.3.0.** The migration switches on the zero-line, candle and volume
-rules and keeps every other setting. It waits until there is no open position and
+rules, widens the MACD window as above and keeps every other setting. It waits until there is no open position and
 no pending order, and leaves entries paused. Stored 3.1.0, 3.2.0 and 3.3.0 records
 keep their identity, their rules and their charges. Exits, risk limits, sizing,
 the entry window, SuperTrend, ADX, VWAP and strike selection are unchanged.
@@ -134,19 +140,24 @@ evidence remains applicable to its pinned configurations; the 20/2 suite is sepa
 
 ## The MACD crossover window
 
-A qualifying MACD crossover must be present in one of the latest three
-completed 5-minute candles. The crossover candle is age 0; ages 0, 1 and 2
-qualify, while age 3 or older does not.
+A qualifying MACD crossover may be at most five completed 5-minute candles old.
+The crossover candle is age 0; ages 0 to 5 qualify, while age 6 or older does not.
 
 Forming candles never count. The crossover must also match the trade
 direction and the histogram must still agree with it. The zero-line confirmation
-is on by default from 3.4.0 and optional. `crossover_freshness` defaults to 2 and cannot
-exceed 2; 0 and 1 are stricter choices.
+is on by default from 3.4.0 and optional. `crossover_freshness` defaults to 5 and cannot
+exceed 5; 0 to 4 are stricter choices.
+
+Resolution note, 2026-12-30: versions 3.2.0 to 3.5.0 admitted ages 0 to 2. In 106
+recorded checks from 28 to 30 December 2026 R-MACD never passed, and in 86 of them
+the crossover was older than 2 candles. The owner chose the wider window for paper
+trading. It is a hypothesis: three days of refused checks do not show that the
+entries would have been profitable, and nothing here has. Stored records of those
+versions keep their limit of 2, including records that omit the setting.
 
 Resolution note, 2026-11-24: strategy 3.1.0 compared `cross_age <= 3`, which
 admitted four candles (ages 0 to 3) against the wording above. The owner
-approved the three-candle reading, and 3.2.0 implements it. Saved 3.1.0
-configurations migrate to a window of at most 2. Stored 3.1.0 records still
+approved the three-candle reading, and 3.2.0 implements it. Stored 3.1.0 records still
 replay with their own rule but never decide a new entry. Root cause,
 compatibility and tests:
 [MACD_THREE_CANDLE_WINDOW_2026-11.md](MACD_THREE_CANDLE_WINDOW_2026-11.md).
@@ -181,7 +192,7 @@ ATM; it refuses a missing adjacent strike instead of substituting a deeper one.
 Pending primary entries expire at the earliest of their TTL, configured entry
 cutoff, 14:45 IST and five minutes before session close, including replay.
 
-## Strength method: five-indicator-v2-pinned (3.3.0 to 3.5.0)
+## Strength method: five-indicator-v2-pinned (3.3.0 to 3.6.0)
 
 Scoring runs only after every mandatory gate passes. Each component is clipped
 to [0,1], receives weight 0.2 and contributes at most 20 points:
@@ -189,10 +200,10 @@ to [0,1], receives weight 0.2 and contributes at most 20 points:
 | Component | Normalized strength |
 | --- | --- |
 | SuperTrend | Half confirmed duration / 10, half absolute trend distance / (3 ATR) |
-| MACD | Half crossover recency `1 - age/3`, half directional histogram / ATR |
+| MACD | Half crossover recency `1 - age/3` (zero from age 3, never negative), half directional histogram / ATR |
 | VWAP | `1 - abs(extension_bps)/configured_limit`; passing directional alignment is mandatory |
 | ADX | `(ADX - minimum)/max(1,100-minimum)` |
-| PCR | Directional margin beyond the qualifying threshold divided by that threshold; a neutral 3.4.0 or 3.5.0 reading earns 0 |
+| PCR | Directional margin beyond the qualifying threshold divided by that threshold; a neutral reading from 3.4.0 on earns 0 |
 
 Contributions retain normalized values, weights, points and explanations.
 The sum, rounded to six decimals, is a strength score from 0 to 100.

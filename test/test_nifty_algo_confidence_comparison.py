@@ -13,7 +13,8 @@ from services.nifty_algo.config import StrategyConfig
 
 @pytest.mark.parametrize("age", (0, 1, 2))
 def test_recency_alternatives_are_explicit_and_inactive(age):
-    config = StrategyConfig()
+    # The fixed-v1 proposal divides by the window, which equals 3 up to 3.5.0.
+    config = StrategyConfig(strategy_version="3.5.0")
     st = {"atr": 10.0, "duration": 10, "distance": 20.0, "direction": 1}
     snap = {
         "supertrend": st,

@@ -43,9 +43,14 @@ def legacy_31(**changes):
     return StrategyConfig.model_validate(values)
 
 
-def current_window():
-    """The current crossover window alone: the census predates the zero-line default."""
-    return StrategyConfig(atr_period=10, atr_multiplier=3, macd_zero_required=False)
+def three_candle_window():
+    """Ages 0..2, the window of 3.2.0 to 3.5.0, under which the census was frozen.
+
+    It also predates the zero-line default.
+    """
+    return StrategyConfig(
+        atr_period=10, atr_multiplier=3, macd_zero_required=False, crossover_freshness=2
+    )
 
 
 PATTERNS = ("rising", "falling", "sideways", "volatile", "reversal", "low_volatility")
@@ -693,8 +698,9 @@ def test_missing_history_is_refused_or_trimmed_before_vwap():
         (False, 0, True),
         (False, 1, True),
         (False, 2, True),
-        (False, 3, False),
-        (False, 4, False),
+        (False, 3, True),
+        (False, 5, True),
+        (False, 6, False),
         # A stored 3.1.0 record replays with the rule it was decided under.
         (True, 3, True),
         (True, 4, False),
@@ -707,7 +713,7 @@ def test_actual_macd_freshness_boundary(monkeypatch, legacy, age, passed):
     snap["macd"].update(cross_direction=direction, cross_age=age, histogram=float(direction))
     monkeypatch.setattr(signal_engine, "snapshot", lambda bars, config: snap if bars else {})
     config = legacy_31() if legacy else StrategyConfig(atr_period=10, atr_multiplier=3)
-    assert config.crossover_freshness == (3 if legacy else 2)
+    assert config.crossover_freshness == (3 if legacy else 5)
     result = signal_engine.Rules().evaluate(
         bars, [], None, bars[-1].end, config, config.version_id, bars[0].token
     )
@@ -736,7 +742,7 @@ def decision_disagreements(seed_count=64, isolate_direction=True, config=None):
     """
     disagreements = {gate: [] for gate in GATES}
     side_changes = []
-    config = config or current_window()
+    config = config or three_candle_window()
     for seed in range(seed_count):
         bars = fixture_bars(seed=seed)
         custom, sdk = comparison(bars)
@@ -763,12 +769,12 @@ def decision_disagreements(seed_count=64, isolate_direction=True, config=None):
     return disagreements, side_changes
 
 
-@pytest.mark.parametrize("legacy", (True, False), ids=("v3.1.0-ages-0-3", "current-ages-0-2"))
+@pytest.mark.parametrize("legacy", (True, False), ids=("v3.1.0-ages-0-3", "ages-0-2"))
 @pytest.mark.parametrize("isolate_direction", (True, False))
 def test_deterministic_decision_disagreement_census(isolate_direction, legacy):
     disagreements, side_changes = decision_disagreements(
         isolate_direction=isolate_direction,
-        config=legacy_31() if legacy else current_window(),
+        config=legacy_31() if legacy else three_candle_window(),
     )
     if legacy:
         macd = ([] if isolate_direction else [(4, 79), (4, 80), (4, 81)]) + [
@@ -811,7 +817,7 @@ def test_deterministic_decision_disagreement_census(isolate_direction, legacy):
 def test_named_fixture_native_direction_gate_disagreements(legacy, pattern, counts, side_changes):
     bars = fixture_bars(pattern)
     custom, sdk = comparison(bars)
-    config = legacy_31() if legacy else current_window()
+    config = legacy_31() if legacy else three_candle_window()
     actual_counts = dict.fromkeys(GATES, 0)
     actual_sides = 0
     for i in range(79, 525):
@@ -854,7 +860,9 @@ def test_gate_projection_matches_actual_rules(
     config = (
         legacy_31(**settings)
         if legacy
-        else StrategyConfig(**({"atr_period": 10, "atr_multiplier": 3} | settings))
+        else StrategyConfig(
+            **({"atr_period": 10, "atr_multiplier": 3, "crossover_freshness": 2} | settings)
+        )
     )
     actual_states = []
     for series in (custom, sdk):

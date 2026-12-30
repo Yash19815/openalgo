@@ -59,7 +59,7 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
         label: 'Oldest MACD crossover (candles)',
         kind: 'integer',
         min: 0,
-        max: 2,
+        max: 5,
       },
       {
         key: 'vwap_max_bps',
@@ -532,7 +532,7 @@ export function KeySettings({
 
   return (
     <div className="space-y-6">
-      {value.strategy_version !== '3.5.0' && (
+      {value.strategy_version !== '3.6.0' && (
         <Alert variant="warning">
           <AlertDescription className="space-y-3">
             <p>
@@ -546,16 +546,17 @@ export function KeySettings({
               onClick={() =>
                 onChange({
                   ...value,
-                  // 3.3.0 and 3.4.0 already use these inputs, so their own values are kept.
-                  ...(!['3.3.0', '3.4.0'].includes(String(value.strategy_version)) && {
+                  // 3.3.0 and later already use these inputs, so their own values are kept.
+                  ...(!['3.3.0', '3.4.0', '3.5.0'].includes(String(value.strategy_version)) && {
                     confidence_method: 'five-indicator-v2-pinned',
                     atr_period: 20,
                     atr_multiplier: 2,
-                    crossover_freshness: Math.min(Number(value.crossover_freshness ?? 2), 2),
                   }),
-                  strategy_version: '3.5.0',
-                  // 3.4.0 already has these rules, so the trader's switches are kept.
-                  ...(value.strategy_version !== '3.4.0' && {
+                  strategy_version: '3.6.0',
+                  // The old maximum becomes the new one. A stricter 0 or 1 is kept.
+                  ...(Number(value.crossover_freshness ?? 2) >= 2 && { crossover_freshness: 5 }),
+                  // 3.4.0 and 3.5.0 already have these rules, so the trader's switches are kept.
+                  ...(!['3.4.0', '3.5.0'].includes(String(value.strategy_version)) && {
                     macd_zero_required: true,
                     previous_candle_break: true,
                     volume_confirmation: true,
@@ -563,10 +564,10 @@ export function KeySettings({
                 })
               }
             >
-              {value.strategy_version === '3.4.0'
-                ? 'Review 3.5.0 update'
+              {['3.4.0', '3.5.0'].includes(String(value.strategy_version))
+                ? 'Review 3.6.0 update'
                 : value.strategy_version === '3.3.0'
-                  ? 'Review 3.5.0 entry rules'
+                  ? 'Review 3.6.0 entry rules'
                   : 'Review approved 20/2 upgrade'}
             </Button>
           </AlertDescription>

@@ -80,7 +80,7 @@ def test_itm_does_not_substitute_deeper_strike(side, spot, strikes):
 
 def test_macd_validation_identifies_field():
     with pytest.raises(ValidationError) as caught:
-        StrategyConfig(crossover_freshness=3)
+        StrategyConfig(crossover_freshness=6)
     assert caught.value.errors()[0]["loc"] == ("crossover_freshness",)
 
 

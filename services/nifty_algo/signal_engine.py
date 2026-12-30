@@ -110,9 +110,9 @@ class Rules:
             "Latest completed 15-minute SuperTrend agrees",
             bool(h.get("supertrend")),
         )
-        # Age 0 is the latest completed entry candle. From strategy 3.2.0 the
-        # configuration caps freshness at 2, so only the latest three completed
-        # candles qualify; a stored 3.1.0 record replays with its own value.
+        # Age 0 is the latest completed entry candle. The configuration caps
+        # freshness at 5 from strategy 3.6.0 and at 2 from 3.2.0 to 3.5.0; a
+        # stored 3.1.0 record replays with its own value.
         cross_age = momentum.get("cross_age") if momentum else None
         macd_ok = (
             bool(momentum)
