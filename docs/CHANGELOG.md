@@ -8,6 +8,15 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: warm-up after an expiry day
+
+- **Fixed: entries could not start for several sessions after a monthly expiry.**
+  The broker's history for the new front future can stop at 15:30 on expiry day,
+  while the session runs to 15:40. That day and every earlier one were discarded,
+  leaving too few candles for the warm-up. An earlier session is now kept when only
+  candles after 15:30 are missing. Any other gap still discards it, today's session
+  is checked as before, and no candle is ever filled in. Restart OpenAlgo to apply it.
+
 ### NIFTY algo: screens and reports redrawn
 
 - **NIFTY Algo now matches the rest of OpenAlgo.** It uses the shared cards, tables

@@ -1,11 +1,14 @@
 """Causal candles: no interpolation, no synthetic volume, no incomplete aggregates."""
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from .models import Candle
 
 IST = ZoneInfo("Asia/Kolkata")
+# On monthly expiry day the broker's history for the new front future can stop at
+# the cash close, although the NFO session window runs later.
+CASH_CLOSE = time(15, 30)
 
 
 def session_series(bars, windows, now):
@@ -13,6 +16,7 @@ def session_series(bars, windows, now):
 
     Drop history through the latest incomplete prior session. Refuse a current
     session with a missing minute, opening bucket or confirmation bucket.
+    A prior session may lack only its tail after CASH_CLOSE.
     Windows must be causal calendar evidence supplied by the caller.
     """
     today = now.astimezone(IST).date()
@@ -30,6 +34,12 @@ def session_series(bars, windows, now):
             b for b in bars if b.complete and opening <= b.start and b.end <= min(now, closing)
         ]
         count = max(0, int((min(now, closing) - opening).total_seconds() // 60))
+        if day < today:
+            required_end = min(datetime.combine(day, CASH_CLOSE, IST), closing)
+            required = int((required_end - opening).total_seconds() // 60)
+            # Only the tail may be absent: what is present is still checked for gaps below.
+            if 0 < required <= len(minutes) < count:
+                count = len(minutes)
         complete = len(minutes) == count and all(
             b.start == opening + timedelta(minutes=i) and b.end == b.start + timedelta(minutes=1)
             for i, b in enumerate(minutes)
