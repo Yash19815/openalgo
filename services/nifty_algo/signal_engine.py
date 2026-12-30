@@ -110,20 +110,27 @@ class Rules:
             "Latest completed 15-minute SuperTrend agrees",
             bool(h.get("supertrend")),
         )
-        # Age 0 is the latest completed entry candle. The configuration caps
-        # freshness at 5 from strategy 3.6.0 and at 2 from 3.2.0 to 3.5.0; a
-        # stored 3.1.0 record replays with its own value.
+        # Age 0 is the latest completed entry candle. From strategy 3.6.0 the
+        # limit may be None: then the latest crossover counts at any age. Every
+        # older record replays with its own number.
+        limit = config.crossover_freshness
         cross_age = momentum.get("cross_age") if momentum else None
         macd_ok = (
             bool(momentum)
             and momentum["cross_direction"] == direction
             and type(cross_age) is int
-            and 0 <= cross_age <= config.crossover_freshness
+            and cross_age >= 0
+            and (limit is None or cross_age <= limit)
             and momentum["histogram"] * direction > 0
         )
         if config.macd_zero_required:
             macd_ok = macd_ok and momentum["line"] * direction > 0
-        gate("R-MACD", macd_ok, "Recent crossover, current momentum alignment", bool(momentum))
+        gate(
+            "R-MACD",
+            macd_ok,
+            f"{'Latest' if limit is None else 'Recent'} crossover, current momentum alignment",
+            bool(momentum),
+        )
         strong = bool(strength) and strength["adx"] >= config.adx_min
         if config.di_confirmation and strength:
             strong = strong and (strength["plus_di"] - strength["minus_di"]) * direction > 0

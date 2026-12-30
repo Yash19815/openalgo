@@ -59,7 +59,8 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
         label: 'Oldest MACD crossover (candles)',
         kind: 'integer',
         min: 0,
-        max: 5,
+        max: 20,
+        optional: 'A whole number from 0 to 20. Leave empty for no limit.',
       },
       {
         key: 'vwap_max_bps',
@@ -345,7 +346,9 @@ function plain(value: RecordValue) {
 
 function stored(setting: Setting, text: string): RecordValue {
   if (text === '') return setting.optional ? null : ''
-  if (setting.kind === 'integer' || setting.kind === 'number') return Number(text)
+  // Text that is not a number stays text, so the server refuses it. NaN would be sent as null.
+  if (setting.kind === 'integer' || setting.kind === 'number')
+    return Number.isFinite(Number(text)) ? Number(text) : text
   return setting.kind === 'percent' ? shiftDecimal(text, -2) : text
 }
 
@@ -389,7 +392,8 @@ function NumberSetting({
       ? typed
       : shown(setting, value)
   const error = settingError(setting, text)
-  const numeric = setting.kind === 'integer' || setting.kind === 'number'
+  // A number input reports a mistyped value as empty, which an optional setting takes as off.
+  const numeric = !setting.optional && (setting.kind === 'integer' || setting.kind === 'number')
   return (
     <Field
       id={id}
@@ -553,8 +557,8 @@ export function KeySettings({
                     atr_multiplier: 2,
                   }),
                   strategy_version: '3.6.0',
-                  // The old maximum becomes the new one. A stricter 0 or 1 is kept.
-                  ...(Number(value.crossover_freshness ?? 2) >= 2 && { crossover_freshness: 5 }),
+                  // The old maximum becomes no limit. A stricter 0 or 1 is kept.
+                  ...(Number(value.crossover_freshness ?? 2) >= 2 && { crossover_freshness: null }),
                   // 3.4.0 and 3.5.0 already have these rules, so the trader's switches are kept.
                   ...(!['3.4.0', '3.5.0'].includes(String(value.strategy_version)) && {
                     macd_zero_required: true,

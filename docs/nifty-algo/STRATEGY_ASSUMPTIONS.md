@@ -32,7 +32,7 @@ Every rule below remains a research assumption.
 | PCR from 1.0 to below 1.5 | Neutral: both sides allowed, no PCR points | Both sides blocked |
 | PCR 1.5 and above | CE allowed, PE blocked | The same |
 | MACD zero line (`macd_zero_required`) | On by default: CE above zero, PE below zero | Off by default |
-| MACD crossover age (`crossover_freshness`) | At most 5 completed candles (3.4.0 and 3.5.0: at most 2) | At most 2 (3.1.0: 3 by default) |
+| MACD crossover age (`crossover_freshness`) | No limit by default; 0 to 20 sets a maximum (3.4.0 and 3.5.0: at most 2) | At most 2 (3.1.0: 3 by default) |
 | Previous candle (`previous_candle_break`) | On by default: CE closes above the previous high, PE below the previous low | Off by default |
 | Volume (`volume_confirmation`, `volume_lookback`) | On by default: the latest closed 5-minute futures candle has more volume than the average of the 20 closed candles before it | No such rule |
 
@@ -65,8 +65,8 @@ fetched on a closed day, outside the session, or by Assess native history.
 counts closed candles, not candles of today. A missing or invalid volume makes
 the rule unavailable and blocks the entry.
 
-**Moving from 3.5.0.** Only the MACD crossover window changes. A saved
-`crossover_freshness` of 2, the old maximum, becomes 5. A stricter 0 or 1 is the
+**Moving from 3.5.0.** Only the MACD crossover age limit changes. A saved
+`crossover_freshness` of 2 or more becomes null, meaning no limit. A stricter 0 or 1 is the
 trader's choice and is kept, and so is every other setting, including the
 zero-line switch. The migration waits until there is no open position and no
 pending order, and leaves entries paused. Older records that can migrate follow
@@ -77,7 +77,7 @@ to the broker (32 a day instead of 6); this has not been tried against a real
 broker session.
 
 **Moving from 3.3.0.** The migration switches on the zero-line, candle and volume
-rules, widens the MACD window as above and keeps every other setting. It waits until there is no open position and
+rules, removes the MACD age limit as above and keeps every other setting. It waits until there is no open position and
 no pending order, and leaves entries paused. Stored 3.1.0, 3.2.0 and 3.3.0 records
 keep their identity, their rules and their charges. Exits, risk limits, sizing,
 the entry window, SuperTrend, ADX, VWAP and strike selection are unchanged.
@@ -138,22 +138,23 @@ Historical versions retain five-indicator-v1, including its original relative
 MACD recency. See CONFIDENCE_OWNER_DECISION_2026-11.md. Historical SDK 10/3
 evidence remains applicable to its pinned configurations; the 20/2 suite is separate.
 
-## The MACD crossover window
+## The MACD crossover age
 
-A qualifying MACD crossover may be at most five completed 5-minute candles old.
-The crossover candle is age 0; ages 0 to 5 qualify, while age 6 or older does not.
+From 3.6.0 the latest MACD crossover qualifies at any age. `crossover_freshness` is
+null by default, meaning no limit. A whole number from 0 to 20 sets a maximum age in
+completed 5-minute candles; the crossover candle is age 0.
 
 Forming candles never count. The crossover must also match the trade
 direction and the histogram must still agree with it. The zero-line confirmation
-is on by default from 3.4.0 and optional. `crossover_freshness` defaults to 5 and cannot
-exceed 5; 0 to 4 are stricter choices.
+is on by default from 3.4.0 and optional.
 
-Resolution note, 2026-12-30: versions 3.2.0 to 3.5.0 admitted ages 0 to 2. In 106
-recorded checks from 28 to 30 December 2026 R-MACD never passed, and in 86 of them
-the crossover was older than 2 candles. The owner chose the wider window for paper
-trading. It is a hypothesis: three days of refused checks do not show that the
-entries would have been profitable, and nothing here has. Stored records of those
-versions keep their limit of 2, including records that omit the setting.
+Resolution note, 2026-12-30: versions 3.2.0 to 3.5.0 admitted ages 0 to 2. On 56 past
+days a limit of 5 gave exactly the same signals as 2, on 15 days, while no limit gave a
+signal on 36 days. The owner removed the limit to collect paper trades faster. This is
+a hypothesis: the count says how often a signal appears, not whether it makes money,
+and the rule has not been shown to be profitable. Without a limit an entry can come
+late in a move. Stored records of older versions keep their own limit, a record that
+omits the setting still means 2, and a null limit is refused for them.
 
 Resolution note, 2026-11-24: strategy 3.1.0 compared `cross_age <= 3`, which
 admitted four candles (ages 0 to 3) against the wording above. The owner

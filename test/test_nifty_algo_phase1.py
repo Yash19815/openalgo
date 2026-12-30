@@ -215,6 +215,7 @@ def test_v3_defaults_validation_and_v2_migration():
     old = config.model_dump(mode="json")
     old.update(
         strategy_version="2.0.0",
+        crossover_freshness=3,
         risk_fraction="0.005",
         max_lots=10,
         max_daily_entries=3,
@@ -238,7 +239,12 @@ def test_new_account_capital_and_v2_migration_preserve_funding(store):
     assert D(fresh["available"]) == D("20000")
 
     old = StrategyConfig().model_dump(mode="json")
-    old.update(strategy_version="2.0.0", risk_fraction="0.005", max_daily_entries=3)
+    old.update(
+        strategy_version="2.0.0",
+        crossover_freshness=3,
+        risk_fraction="0.005",
+        max_daily_entries=3,
+    )
     store.account(USER, NOW)
     with store.sessions.begin() as db:
         state = db.get(NiftyState, USER)
@@ -269,7 +275,7 @@ def test_new_account_capital_and_v2_migration_preserve_funding(store):
 def test_v3_to_v31_migration_pauses_and_records_event(store):
     store.account(USER, NOW)
     legacy = StrategyConfig().model_dump(mode="json")
-    legacy.update(strategy_version="3.0.0", selection="OTM")
+    legacy.update(strategy_version="3.0.0", crossover_freshness=3, selection="OTM")
     with store.sessions.begin() as db:
         state = db.get(NiftyState, USER)
         state.configuration = legacy

@@ -4,7 +4,7 @@ Approved 2026-11-24. The crossover candle is age 0, so ages 0, 1 and 2 pass the
 R-MACD freshness condition and age 3 or older does not. Strategy 3.1.0 admitted
 age 3 (``cross_age <= 3``); 3.2.0 caps ``crossover_freshness`` at 2, and so does
 every version up to 3.5.0. The cases that depend on that cap are pinned to 3.5.0;
-the wider 3.6.0 window is in test_nifty_algo_v360_macd_window.
+3.6.0, which has no age limit by default, is in test_nifty_algo_v360_macd_window.
 
 The boundary cases run the real indicator and the real ``Rules.evaluate`` on
 deterministic synthetic candles: nothing here replaces the snapshot or the
@@ -314,8 +314,8 @@ def test_legacy_record_cannot_evaluate_new_entries(freshness):
         active_configuration(StrategyConfig.model_validate(record))
 
 
-def test_current_version_cannot_claim_a_wider_window():
-    values = StrategyConfig().model_dump(mode="json") | {"crossover_freshness": 6}
+def test_current_version_cannot_claim_a_limit_out_of_range():
+    values = StrategyConfig().model_dump(mode="json") | {"crossover_freshness": 21}
     with pytest.raises(ValidationError):
         StrategyConfig.model_validate(values)
     with pytest.raises(ValidationError):
@@ -403,7 +403,7 @@ def test_stored_legacy_configuration_migrates_with_history(store):
     state = store.read(USER)
     assert state["state"] == "PAUSED"
     assert state["configuration"]["strategy_version"] == CURRENT_STRATEGY_VERSION
-    assert state["configuration"]["crossover_freshness"] == 5
+    assert state["configuration"]["crossover_freshness"] is None
     assert (
         state["configuration_id"]
         == StrategyConfig.model_validate(state["configuration"]).version_id

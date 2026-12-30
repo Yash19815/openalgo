@@ -52,7 +52,7 @@ describe('SuperTrend structured settings', () => {
     render(<KeySettings value={legacy} onChange={onChange} />)
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Review approved 20/2 upgrade' }))
-    expect(onChange).toHaveBeenCalledWith({ ...value, crossover_freshness: 5, ...confirmations })
+    expect(onChange).toHaveBeenCalledWith({ ...value, crossover_freshness: null, ...confirmations })
     expect(legacy.atr_period).toBe(10)
   })
 
@@ -79,11 +79,11 @@ describe('SuperTrend structured settings', () => {
   it.each([
     ['3.4.0', 0, 0],
     ['3.4.0', 1, 1],
-    ['3.4.0', 2, 5],
+    ['3.4.0', 2, null],
     ['3.5.0', 0, 0],
     ['3.5.0', 1, 1],
-    ['3.5.0', 2, 5],
-  ])('moves %s with a MACD window of %i to 3.6.0 with %i and keeps every other setting', (version, saved, expected) => {
+    ['3.5.0', 2, null],
+  ])('moves %s with a MACD window of %i to 3.6.0 with %s and keeps every other setting', (version, saved, expected) => {
     const onChange = vi.fn()
     const stored = {
       ...value,
@@ -102,11 +102,11 @@ describe('SuperTrend structured settings', () => {
   })
 
   it.each([
-    ['3.3.0', 2, 5],
+    ['3.3.0', 2, null],
     ['3.2.0', 1, 1],
-    ['3.2.0', 2, 5],
-    ['3.1.0', 3, 5],
-  ])('gives %s with a MACD window of %i the window the server would: %i', (version, saved, expected) => {
+    ['3.2.0', 2, null],
+    ['3.1.0', 3, null],
+  ])('gives %s with a MACD window of %i the window the server would: %s', (version, saved, expected) => {
     const onChange = vi.fn()
     const stored = { ...value, strategy_version: version, crossover_freshness: saved }
     render(<KeySettings value={stored} onChange={onChange} />)
@@ -116,15 +116,46 @@ describe('SuperTrend structured settings', () => {
     )
   })
 
+  const crossover = () => screen.getByLabelText('Oldest MACD crossover (candles)')
+
   it.each([
+    [null, false],
     [0, false],
-    [5, false],
-    [6, true],
+    [20, false],
+    [21, true],
     [-1, true],
-  ])('checks a MACD crossover age of %i against the limits 0 to 5', (age, invalid) => {
-    render(<KeySettings value={{ ...value, crossover_freshness: age }} onChange={vi.fn()} />)
-    const input = screen.getByLabelText('Oldest MACD crossover (candles)')
-    expect(input.getAttribute('aria-invalid') === 'true').toBe(invalid)
+    [2.5, true],
+  ])('checks a MACD crossover limit of %s against 0 to 20 or empty', (limit, invalid) => {
+    render(<KeySettings value={{ ...value, crossover_freshness: limit }} onChange={vi.fn()} />)
+    expect(crossover().getAttribute('aria-invalid') === 'true').toBe(invalid)
+    expect(crossover()).toHaveDisplayValue(limit === null ? '' : String(limit))
+    if (!invalid)
+      expect(
+        screen.getByText('A whole number from 0 to 20. Leave empty for no limit.')
+      ).toBeInTheDocument()
+  })
+
+  it('saves an emptied MACD crossover limit as no limit and a number as a number', () => {
+    const onChange = vi.fn()
+    render(<KeySettings value={{ ...value, crossover_freshness: 5 }} onChange={onChange} />)
+    fireEvent.change(crossover(), { target: { value: '' } })
+    expect(onChange).toHaveBeenLastCalledWith({ ...value, crossover_freshness: null })
+    fireEvent.change(crossover(), { target: { value: '12' } })
+    expect(onChange).toHaveBeenLastCalledWith({ ...value, crossover_freshness: 12 })
+  })
+
+  it('never reads a mistyped MACD crossover limit as no limit', () => {
+    let draft: DataRecord = { ...value, crossover_freshness: 5 }
+    function Form() {
+      const [current, setCurrent] = useState<DataRecord>(draft)
+      draft = current
+      return <KeySettings value={current} onChange={setCurrent} />
+    }
+    render(<Form />)
+    fireEvent.change(crossover(), { target: { value: '1e' } })
+    expect(draft.crossover_freshness).toBe('1e')
+    expect(crossover()).toHaveDisplayValue('1e')
+    expect(crossover()).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('offers no upgrade for the current version', () => {

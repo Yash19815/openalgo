@@ -2,20 +2,22 @@
 
 ## 0.10.0 — 2026-12-30 (unreleased)
 
-Strategy 3.6.0. Only the age allowed for a MACD crossover changes. The wider window
-is a paper-trading hypothesis and has not been shown to be profitable.
+Strategy 3.6.0. Only the age limit of the MACD crossover changes. The new rule is a
+paper-trading hypothesis and has not been shown to be profitable.
 
 ### Changed
 
-- Admit a MACD crossover up to 5 completed 5-minute candles old instead of 2. The
-  crossover candle is age 0, so ages 0 to 5 qualify and age 6 does not.
-  `crossover_freshness` defaults to 5 and accepts 0 to 5.
-- Reason: in 106 recorded checks from 28 to 30 December 2026 R-MACD never passed,
-  and in 86 of them the crossover was older than 2 candles. Those checks show why
-  entries were refused, not that the refused entries would have made money.
-- The crossover direction, histogram and zero-line conditions, every other entry
-  rule, the 10-minute put-call ratio, exits, risk limits, lot rules and
-  sandbox-only execution are unchanged.
+- A MACD crossover has no maximum age by default. The latest crossover direction,
+  the histogram side and, when its switch is on, the zero-line side must still match
+  the SuperTrend direction.
+- `crossover_freshness` may be null, the new default, meaning no limit. A whole
+  number from 0 to 20 is a maximum age; the crossover candle is age 0. In Settings,
+  leave "Oldest MACD crossover (candles)" empty for no limit.
+- Reason: to collect paper trades faster. On 56 past days a limit of 5 candles gave
+  exactly the same signals as the limit of 2, on 15 days. Without a limit there was a
+  signal on 36 days. This counts signals, not results.
+- Every other entry rule, the 10-minute put-call ratio, exits, risk limits, lot
+  rules, one trade a day and sandbox-only execution are unchanged.
 - The strength method is unchanged. A crossover 3 or more candles old earns no
   recency points, so such an entry scores up to 10 points lower than a fresh one
   and may be allowed fewer lots.
@@ -23,13 +25,14 @@ is a paper-trading hypothesis and has not been shown to be profitable.
 ### Upgrade
 
 - A saved 3.5.0, 3.4.0 or older configuration moves to 3.6.0 once no position is
-  open and no order is pending. A saved limit of 2 becomes 5; a stricter 0 or 1 is
-  kept. A 3.5.0 or 3.4.0 record keeps every other setting, including the zero-line
-  switch. Entries are paused until you start them again. There is no database
-  migration.
-- Stored records of older versions keep their own limit, identity and decisions.
-- To keep the narrower rule, set "Oldest MACD crossover (candles)" to 2 after the
-  upgrade. A 2 saved in 3.6.0 is not changed again.
+  open and no order is pending. A saved limit of 2 or more is removed; a stricter 0
+  or 1 is kept. A 3.5.0 or 3.4.0 record keeps every other setting, including the
+  zero-line switch. Entries are paused until you start them again. There is no
+  database migration.
+- Stored records of older versions keep their own limit, identity and decisions,
+  and refuse a null limit.
+- To keep the earlier rule, set the limit to 2 after the upgrade. A limit saved in
+  3.6.0 is not changed again.
 
 ## 0.9.0 — 2026-12-29 (unreleased)
 

@@ -699,8 +699,7 @@ def test_missing_history_is_refused_or_trimmed_before_vwap():
         (False, 1, True),
         (False, 2, True),
         (False, 3, True),
-        (False, 5, True),
-        (False, 6, False),
+        (False, 42, True),
         # A stored 3.1.0 record replays with the rule it was decided under.
         (True, 3, True),
         (True, 4, False),
@@ -713,7 +712,7 @@ def test_actual_macd_freshness_boundary(monkeypatch, legacy, age, passed):
     snap["macd"].update(cross_direction=direction, cross_age=age, histogram=float(direction))
     monkeypatch.setattr(signal_engine, "snapshot", lambda bars, config: snap if bars else {})
     config = legacy_31() if legacy else StrategyConfig(atr_period=10, atr_multiplier=3)
-    assert config.crossover_freshness == (3 if legacy else 5)
+    assert config.crossover_freshness == (3 if legacy else None)
     result = signal_engine.Rules().evaluate(
         bars, [], None, bars[-1].end, config, config.version_id, bars[0].token
     )

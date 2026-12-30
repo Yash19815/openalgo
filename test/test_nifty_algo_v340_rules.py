@@ -276,7 +276,7 @@ def test_migration_from_3_3_0_switches_on_the_rules_and_keeps_every_other_settin
     migrated = migrate_configuration(saved).model_dump(mode="json")
     assert saved["crossover_freshness"] == 2
     switched = {
-        "crossover_freshness": 5,
+        "crossover_freshness": None,
         "strategy_version": "3.6.0",
         "macd_zero_required": True,
         "previous_candle_break": True,

@@ -217,7 +217,7 @@ def saved_340():
 def test_migration_from_3_4_0_keeps_every_user_setting_but_the_old_macd_maximum():
     saved = saved_340().model_dump(mode="json")
     migrated = migrate_configuration(saved).model_dump(mode="json")
-    assert migrated == saved | {"strategy_version": "3.6.0", "crossover_freshness": 5}
+    assert migrated == saved | {"strategy_version": "3.6.0", "crossover_freshness": None}
 
 
 def account_340(store):

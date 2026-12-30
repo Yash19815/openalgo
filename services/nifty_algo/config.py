@@ -27,10 +27,6 @@ V1_STRATEGY_VERSIONS = ("3.1.0", "3.2.0")
 # Added by 3.4.0. A legacy record never carries them, so its stored document and
 # version_id stay exactly what they were before the fields existed.
 VOLUME_FIELDS = {"volume_confirmation": False, "volume_lookback": 20}
-# Owner request, 2026-12-30, a paper-trading hypothesis: a qualifying MACD
-# crossover is at most five completed 5-minute candles old. The crossover candle
-# is age 0, so ages 0 to 5 qualify and age 6 or older does not.
-MAX_MACD_CROSSOVER_AGE = 5
 # Versions 3.2.0 to 3.5.0 admitted ages 0 to 2 (approved 2026-11-24). A record of
 # any version listed here that omits the setting means 2; 3.1.0 could store more.
 THREE_CANDLE_CROSSOVER_AGE = 2
@@ -53,10 +49,10 @@ class StrategyConfig(Model):
     macd_fast: int = Field(default=12, ge=2, le=100)
     macd_slow: int = Field(default=26, ge=3, le=200)
     macd_signal: int = Field(default=9, ge=2, le=100)
-    # Oldest admitted crossover age, inclusive. The range stays 0..20 only so
-    # stored 3.1.0 records still load and replay unchanged; from 3.2.0 the
-    # validator below caps it at the maximum of the record's own version.
-    crossover_freshness: int = Field(default=MAX_MACD_CROSSOVER_AGE, ge=0, le=20)
+    # Oldest admitted crossover age, inclusive; the crossover candle is age 0.
+    # None is no limit, the 3.6.0 default (owner request, 2026-12-30, to collect
+    # paper trades faster). Older versions refuse None: see the validator below.
+    crossover_freshness: int | None = Field(default=None, ge=0, le=20)
     macd_zero_required: bool = True
     adx_period: int = Field(default=14, ge=2, le=100)
     adx_min: float = Field(default=25, ge=0, le=100)
@@ -177,13 +173,12 @@ class StrategyConfig(Model):
     @classmethod
     def valid_crossover_freshness(cls, value, info):
         version = info.data.get("strategy_version")
-        limit = (
-            THREE_CANDLE_CROSSOVER_AGE
-            if version in THREE_CANDLE_VERSIONS
-            else MAX_MACD_CROSSOVER_AGE
-        )
-        if version != "3.1.0" and value > limit:
-            raise ValueError(f"MACD crossover may be at most {limit} completed entry candles old")
+        if version not in THREE_CANDLE_VERSIONS:
+            return value
+        if value is None:
+            raise ValueError("This strategy version requires a maximum MACD crossover age")
+        if version != "3.1.0" and value > THREE_CANDLE_CROSSOVER_AGE:
+            raise ValueError("MACD crossover must lie in the latest three completed entry candles")
         return value
 
     @model_validator(mode="after")
@@ -253,8 +248,8 @@ def active_configuration(values):
     """Return a configuration allowed to evaluate new entries.
 
     A legacy version validates as a stored record so its protection, fills and
-    replay keep their own rules, but it is refused here: a 3.1.0 record may
-    admit a crossover older than age 5. Raises ValidationError, a ValueError.
+    replay keep their own rules, but it is refused here: a new entry follows
+    the current rules only. Raises ValidationError, a ValueError.
     """
     config = values if isinstance(values, StrategyConfig) else StrategyConfig.model_validate(values)
     if config.strategy_version != CURRENT_STRATEGY_VERSION:
@@ -313,13 +308,13 @@ def active_configuration(values):
     return config
 
 
-def _widen_macd_window(values):
-    """3.6.0 raises the old maximum to the new one; a stricter 0 or 1 is kept."""
+def _drop_macd_age_limit(values):
+    """3.6.0 has no maximum crossover age; a stricter saved 0 or 1 is kept."""
     freshness = values.get("crossover_freshness", THREE_CANDLE_CROSSOVER_AGE)
-    if type(freshness) is int and freshness > THREE_CANDLE_CROSSOVER_AGE:
+    if freshness is None:
         raise ValueError("Invalid legacy MACD window")
-    if freshness == THREE_CANDLE_CROSSOVER_AGE:
-        return {**values, "crossover_freshness": MAX_MACD_CROSSOVER_AGE}
+    if type(freshness) is int and freshness >= THREE_CANDLE_CROSSOVER_AGE:
+        return {**values, "crossover_freshness": None}
     return values
 
 
@@ -331,12 +326,12 @@ def migrate_configuration(
         raise ValueError("Unsupported migration target")
     version = values.get("strategy_version", "1.0.0")
     if version in ("3.4.0", "3.5.0"):
-        # 3.5.0 changed only when the PCR is read and 3.6.0 only the MACD window,
+        # 3.5.0 changed only when the PCR is read and 3.6.0 only the MACD age limit,
         # so every other setting is kept.
         if target_version != CURRENT_STRATEGY_VERSION:
             raise ValueError("Unsupported migration target")
         return active_configuration(
-            {**_widen_macd_window(values), "strategy_version": CURRENT_STRATEGY_VERSION}
+            {**_drop_macd_age_limit(values), "strategy_version": CURRENT_STRATEGY_VERSION}
         )
     if version not in ("1.0.0", "2.0.0", "3.0.0", *LEGACY_STRATEGY_VERSIONS):
         return active_configuration(values)
@@ -354,7 +349,7 @@ def migrate_configuration(
     if version == "3.3.0":
         # Every other 3.3.0 setting, 10/3 SuperTrend included, is the trader's own.
         changed["strategy_version"] = CURRENT_STRATEGY_VERSION
-        return active_configuration(_widen_macd_window(changed))
+        return active_configuration(_drop_macd_age_limit(changed))
     if version == "1.0.0":
         changed.pop("target", None)
         changed.pop("trailing", None)
@@ -388,7 +383,7 @@ def migrate_configuration(
         changed["strategy_version"] = "3.2.0"
 
     if target_version == CURRENT_STRATEGY_VERSION:
-        changed = _widen_macd_window(changed)
+        changed = _drop_macd_age_limit(changed)
         # Owner approval, 2026-11-25: pin ST /10,/3 and MACD /3 in a new
         # method. Historical records retain v1; only new revisions adopt v2.
         changed["confidence_method"] = "five-indicator-v2-pinned"
