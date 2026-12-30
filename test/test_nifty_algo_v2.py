@@ -86,7 +86,13 @@ def test_legacy_migration_keeps_history_pauses_and_is_idempotent(store):
         "sebi_rate",
     ):
         legacy.pop(field, None)
-    legacy.update(strategy_version="1.0.0", premium_stop="0.15", target="0.3", trailing="0.1")
+    legacy.update(
+        strategy_version="1.0.0",
+        crossover_freshness=3,
+        premium_stop="0.15",
+        target="0.3",
+        trailing="0.1",
+    )
     with store.sessions.begin() as db:
         row = db.get(NiftyState, USER)
         row.configuration, row.configuration_id, row.state = legacy, "legacy-identity", "RUNNING"

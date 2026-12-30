@@ -28,7 +28,8 @@ def compare_strength(snapshot, higher, pcr, direction, config, policy):
         4
         if policy == POLICIES[3]
         else 3
-        if policy == POLICIES[2]
+        # Without an age limit there is no window to be relative to.
+        if policy == POLICIES[2] or config.crossover_freshness is None
         else config.crossover_freshness + 1
     )
     points = {

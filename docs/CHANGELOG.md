@@ -29,6 +29,22 @@ fix, live in [docs/releases](releases/).
 - No trading rule, calculation, API or database table changed. Details:
   [NIFTY changelog](nifty-algo/CHANGELOG.md).
 
+### NIFTY algo: strategy 3.6.0
+
+- **A MACD crossover no longer expires.** Until now it had to be at most 2 completed
+  5-minute candles old. The latest crossover, the histogram and, when its switch is
+  on, the MACD zero line must still agree with the SuperTrend. No other rule changes.
+- **The purpose is to collect paper trades faster.** On 56 past days there was a
+  signal on 36 days without the limit and on 15 with it. It has not been shown to be
+  profitable, and entries can now come late in a move. Still paper only.
+- **You can set your own limit.** "Oldest MACD crossover (candles)" in Settings takes
+  0 to 20, or empty for no limit.
+- **On upgrade**, a saved limit of 2 or more is removed. A stricter 0 or 1, and every
+  other setting, is kept. The change waits until no position is open and no order is
+  pending, and entries stay paused until you start them again. To go back to the
+  earlier rule, set the limit to 2 after the upgrade. Details:
+  [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: strategy 3.5.0
 
 - **The put-call ratio is read every 10 minutes**, from 09:30 to 14:40 IST,
