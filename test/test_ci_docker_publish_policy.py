@@ -113,17 +113,20 @@ def test_both_architectures_stay_in_the_docker_matrix(build, publish):
         assert job["strategy"]["fail-fast"] is False
 
 
-def test_independent_validation_starts_without_dependencies_even_on_fork_prs(workflow):
+def test_validation_waits_only_for_the_changed_sections_even_on_fork_prs(workflow):
+    # test_ci_changes.py checks which sections each condition names.
     for name in VALIDATION_JOBS:
         job = workflow["jobs"][name]
-        assert not job.get("needs"), name
-        assert "if" not in job, name
+        assert job["needs"] == "changes", name
+        for context in ("github.", "vars.", "secrets."):
+            assert context not in job["if"], name
         assert not job.get("continue-on-error"), name
         assert "max-parallel" not in job.get("strategy", {}), name
 
 
 def test_the_docker_job_is_not_hidden_behind_a_publishing_switch(build, publish, manifest):
-    assert "if" not in build
+    # Only the changed sections can skip it, never the variable that publishes.
+    assert "needs.changes.outputs.docker" in build["if"] and "vars." not in build["if"]
     # Job-level conditions can read only a few contexts; env and secrets are not among them.
     for job in (publish, manifest):
         assert "secrets." not in job["if"] and "env." not in job["if"]
