@@ -114,14 +114,14 @@ The exact complete-market coverage and subscription entitlement require real
 broker verification. Unknown master freshness or missing source fields block.
 
 New paper accounts start with ₹20,000; existing balances never reset. Sizing
-permits 1–3 lots subject to confidence, capital, depth, at most ₹400 planned
-loss including estimated costs and buffer, and at least ₹350 projected net
+permits 1–3 lots subject to confidence, capital, depth, at most the saved planned
+loss limit (₹400 by default) including estimated costs and buffer, and at least ₹350 projected net
 reward. Only one primary entry per session is allowed. The retained 1.5% daily
 loss gate is additional protection. Primary entry is 10:30–before 14:45 IST;
 the holding limit is 45 minutes and exits are requested by 15:10 or five minutes
 before an earlier native NFO close. The approved NFO calendar is required;
 special sessions remain disabled. A loss blocks the next eligible session.
-Monthly loss locks at ₹2,000; an optional configured profit target latches its
+Monthly loss locks at the saved limit (₹2,000 by default); an optional configured profit target latches its
 own monthly lock. Locks do not block exits or reset equity.
 
 Existing 3.1.0/3.2.0 configurations, decisions, orders, protection and research
@@ -137,6 +137,28 @@ The owner approved five-indicator-v2-pinned on 2026-11-25: SuperTrend duration
 Historical versions retain five-indicator-v1, including its original relative
 MACD recency. See CONFIDENCE_OWNER_DECISION_2026-11.md. Historical SDK 10/3
 evidence remains applicable to its pinned configurations; the 20/2 suite is separate.
+
+## The planned loss and monthly loss limits
+
+| Setting | Default | 3.6.0 allows | 3.1.0 to 3.5.0 allow |
+| --- | --- | --- | --- |
+| `max_planned_loss` | 400 | 0 to 900 | 0 to 400 |
+| `monthly_loss_limit` | 2000 | 0 to 10000 | 0 to 2000 |
+
+Resolution note, 2026-12-30: contracts are ATM or ITM in the nearest expiry. With the
+8% stop, one lot of 65, one tick of slippage and the estimated charges and buffer, a
+limit of 400 refuses an ask above about 63.65, so signals would rarely become paper
+trades. The owner accepts a planned loss of up to 900 a trade, in paper trading only,
+which fits an ask up to about 157.40. Values above 400 are not approved for live use.
+
+The planned loss is an estimate at the stop price; a gap through the stop can lose
+more. A larger limit also admits two or three lots of a cheaper option when the score
+allows them. One planned loss near 900 is above the 1.5% daily loss gate (300 on
+20,000), as 400 already was, so a full loss still ends the day. The profit lock at 400
+with its 350 floor is a separate setting and did not change.
+
+No saved setting is changed automatically, and moving an older record to 3.6.0 keeps
+the old ceilings.
 
 ## The MACD crossover age
 

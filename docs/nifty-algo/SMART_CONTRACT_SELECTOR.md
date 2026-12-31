@@ -80,7 +80,7 @@ is not presented as a successful selection.
 
 The panel distinguishes listed-contract eligibility from risk-approved weighted
 proposals. A proposal is still an estimate. No qualified pair means zero lots
-and NO TRADE. Ranking never changes ₹400 planned loss, ₹350 minimum projected
+and NO TRADE. Ranking never changes the saved planned-loss limit, ₹350 minimum projected
 reward, the 8% initial stop or existing profit-lock behavior.
 
 The inherited quote-age default is five seconds, not the requested initial

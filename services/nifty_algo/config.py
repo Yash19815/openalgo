@@ -31,6 +31,12 @@ VOLUME_FIELDS = {"volume_confirmation": False, "volume_lookback": 20}
 # any version listed here that omits the setting means 2; 3.1.0 could store more.
 THREE_CANDLE_CROSSOVER_AGE = 2
 THREE_CANDLE_VERSIONS = (*LEGACY_STRATEGY_VERSIONS, "3.4.0", "3.5.0")
+# Ceilings before 3.6.0, which raised them for paper trading (owner request,
+# 2026-12-30). A record of any older version keeps them, and so does its migration.
+OLDER_RISK_CEILINGS = {
+    "max_planned_loss": Decimal("400"),
+    "monthly_loss_limit": Decimal("2000"),
+}
 
 
 class StrategyConfig(Model):
@@ -95,7 +101,7 @@ class StrategyConfig(Model):
         Decimal("40"),
         Decimal("70"),
     )
-    max_planned_loss: Decimal = Field(default=Decimal("400"), ge=0, le=Decimal("400"))
+    max_planned_loss: Decimal = Field(default=Decimal("400"), ge=0, le=Decimal("900"))
     min_projected_net_reward: Decimal = Field(default=Decimal("350"), ge=Decimal("350"))
     planned_loss_buffer: Decimal = Field(default=Decimal("10"), ge=0)
     profit_lock_activation_net: Decimal = Field(
@@ -111,7 +117,7 @@ class StrategyConfig(Model):
         le=1,
         description="Testable hypothesis for discretionary profit-booking retrace.",
     )
-    monthly_loss_limit: Decimal = Field(default=Decimal("2000"), ge=0, le=Decimal("2000"))
+    monthly_loss_limit: Decimal = Field(default=Decimal("2000"), ge=0, le=Decimal("10000"))
     monthly_profit_target: Decimal | None = Field(default=None, gt=0)
     premium_stop: Decimal = Field(default=Decimal("0.08"), gt=0, le=Decimal("0.08"))
     target_min: Decimal = Field(default=Decimal("0.10"), ge=Decimal("0.10"), le=Decimal("0.15"))
@@ -179,6 +185,14 @@ class StrategyConfig(Model):
             raise ValueError("This strategy version requires a maximum MACD crossover age")
         if version != "3.1.0" and value > THREE_CANDLE_CROSSOVER_AGE:
             raise ValueError("MACD crossover must lie in the latest three completed entry candles")
+        return value
+
+    @field_validator(*OLDER_RISK_CEILINGS)
+    @classmethod
+    def older_risk_ceiling(cls, value, info):
+        ceiling = OLDER_RISK_CEILINGS[info.field_name]
+        if info.data.get("strategy_version") != CURRENT_STRATEGY_VERSION and value > ceiling:
+            raise ValueError(f"This strategy version allows at most {ceiling}")
         return value
 
     @model_validator(mode="after")
@@ -318,6 +332,18 @@ def _drop_macd_age_limit(values):
     return values
 
 
+def _cap_older_risk_limits(values):
+    """An older record never brings a limit above its own ceiling into 3.6.0."""
+    capped = dict(values)
+    for name, ceiling in OLDER_RISK_CEILINGS.items():
+        try:
+            if name in values and Decimal(str(values[name])) > ceiling:
+                capped[name] = str(ceiling)
+        except ArithmeticError:
+            pass  # Not a number: validation refuses it.
+    return capped
+
+
 def migrate_configuration(
     values, *, approve_supertrend=False, approve_fees=False, target_version=CURRENT_STRATEGY_VERSION
 ):
@@ -325,6 +351,8 @@ def migrate_configuration(
     if target_version not in ("3.2.0", CURRENT_STRATEGY_VERSION):
         raise ValueError("Unsupported migration target")
     version = values.get("strategy_version", "1.0.0")
+    if version != CURRENT_STRATEGY_VERSION:
+        values = _cap_older_risk_limits(values)
     if version in ("3.4.0", "3.5.0"):
         # 3.5.0 changed only when the PCR is read and 3.6.0 only the MACD age limit,
         # so every other setting is kept.
@@ -453,14 +481,14 @@ def migrate_configuration(
     # Legacy values may predate the current risk bounds; normalize them into
     # range rather than letting a persisted v1/v2 config fail validation.
     _clamp("virtual_capital", Decimal("20000"), Decimal("20000"))
-    _clamp("max_planned_loss", Decimal("0"), Decimal("400"))
+    _clamp("max_planned_loss", Decimal("0"))
     _clamp("min_projected_net_reward", Decimal("350"))
     _clamp("planned_loss_buffer", Decimal("0"))
     # Existing v1/v2/v3 settings must migrate to the non-weakening guardrails.
     changed["profit_lock_activation_net"] = "400"
     _clamp("profit_lock_floor_net", Decimal("350"), Decimal("399.99"))
     _clamp("early_booking_min_net", Decimal("300"))
-    _clamp("monthly_loss_limit", Decimal("0"), Decimal("2000"))
+    _clamp("monthly_loss_limit", Decimal("0"))
     _clamp("daily_loss_fraction", Decimal("0.0001"), Decimal("0.1"))
     try:
         if Decimal(str(changed.get("profit_lock_floor_net", "350"))) >= Decimal(

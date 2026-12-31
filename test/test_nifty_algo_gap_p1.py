@@ -28,8 +28,8 @@ def _bad(**kwargs):
         StrategyConfig.model_validate(kwargs)
 
 
-def test_max_planned_loss_cannot_exceed_400():
-    _bad(max_planned_loss=Decimal("400.01"))
+def test_max_planned_loss_cannot_exceed_900():
+    _bad(max_planned_loss=Decimal("900.01"))
     StrategyConfig.model_validate({"max_planned_loss": Decimal("400")})
     StrategyConfig.model_validate({"max_planned_loss": Decimal("300")})  # safer OK
 
@@ -45,8 +45,8 @@ def test_max_hold_minutes_capped_at_45():
     StrategyConfig.model_validate({"max_hold_minutes": 30})
 
 
-def test_monthly_loss_limit_capped_at_2000():
-    _bad(monthly_loss_limit=Decimal("2000.01"))
+def test_monthly_loss_limit_capped_at_10000():
+    _bad(monthly_loss_limit=Decimal("10000.01"))
     StrategyConfig.model_validate({"monthly_loss_limit": Decimal("1000")})
 
 

@@ -35,7 +35,7 @@ Then:
 5. Open the NIFTY workspace and review the migrated v2 configuration. Migration preserves history and pauses entries.
 6. On the **Overview** section, select **Connect monitor**. This calls the authenticated, CSRF-protected `POST /api/nifty-algo/runner` endpoint and attaches four named jobs per user on the native scheduler: `:protect` every second, `:entries` and `:capture` every five seconds, `:reports` every minute.
 7. Review readiness, five indicator states, PCR scope and rejection reasons. Start remains disabled until the backend's current readiness passes.
-8. Start during the allowed session/window (entries 10:30–14:45 IST, flat by 15:10). New entries still require a newly completed qualifying bar and final atomic risk approval — at most one primary BUY and ₹400 planned loss per session.
+8. Start during the allowed session/window (entries 10:30–14:45 IST, flat by 15:10). New entries still require a newly completed qualifying bar and final atomic risk approval — at most one primary BUY per session, within the saved planned-loss limit (₹400 by default).
 
 `POST /api/nifty-algo/strategy/start` checks revision, runner lease, data
 readiness, configuration identity, reconciliation and persistent controls.

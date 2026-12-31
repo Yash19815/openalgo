@@ -8,6 +8,20 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: higher loss limits for paper trading
+
+- **You can now allow a larger loss in strategy 3.6.0.** The largest planned loss per
+  trade can be set up to 900 rupees (was 400), and the monthly loss limit up to 10,000
+  (was 2,000). At 400, one lot of 65 was refused above an option price of about 63.65,
+  so few signals became paper trades. At 900 one lot fits up to about 157.40.
+- **Nothing changes until you do it.** The defaults stay 400 and 2,000, and saved
+  settings are not touched. Enter new values on the Settings page.
+- **What to know first.** Values above 400 are for paper trading only. A higher limit
+  also lets a strong signal buy two or three lots of a cheaper option. The planned
+  loss is an estimate, so a real fill can lose more. Raising the monthly limit does
+  not clear a lock already in force this month.
+- Every other rule is unchanged. Details: [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: warm-up after an expiry day
 
 - **Fixed: entries could not start for several sessions after a monthly expiry.**
