@@ -19,7 +19,7 @@ from test.nifty_v340_fixtures import SIGNAL_AT
 from test.test_nifty_algo_paper_executor import USER
 from test.test_nifty_algo_v340_legacy import digest
 from test.test_nifty_algo_v340_pcr import build, ist, readings, value_at
-from test.test_nifty_algo_v340_rules import evaluate, scheduled
+from test.test_nifty_algo_v340_rules import WHOLE, evaluate, scheduled
 
 # The same fixtures, without importing names that every test argument would shadow.
 feature_store, store = pcr_tests.feature_store, pcr_tests.store
@@ -48,7 +48,7 @@ def session(store, config):
 
 
 def test_the_current_version_and_3_4_0_are_not_websocket_versions():
-    assert CONFIG.strategy_version == CURRENT_STRATEGY_VERSION == "3.6.0"
+    assert CONFIG.strategy_version == CURRENT_STRATEGY_VERSION == "3.7.0"
     assert LEGACY_STRATEGY_VERSIONS == ("3.1.0", "3.2.0", "3.3.0")
 
 
@@ -184,7 +184,7 @@ def test_stored_3_4_0_decisions_are_unchanged():
     rows = [
         evaluate(
             direction,
-            pcr=scheduled(value, slot=slot, source_time=taken),
+            pcr=scheduled(value, slot=slot, source_time=taken, scope=WHOLE),
             config=HOURLY,
             now=SIGNAL_AT + timedelta(minutes=offset),
         )
@@ -217,7 +217,11 @@ def saved_340():
 def test_migration_from_3_4_0_keeps_every_user_setting_but_the_old_macd_maximum():
     saved = saved_340().model_dump(mode="json")
     migrated = migrate_configuration(saved).model_dump(mode="json")
-    assert migrated == saved | {"strategy_version": "3.6.0", "crossover_freshness": None}
+    assert migrated == saved | {
+        "strategy_version": "3.7.0",
+        "crossover_freshness": None,
+        "pcr_strike_window": 4,
+    }
 
 
 def account_340(store):
@@ -234,7 +238,7 @@ def test_a_flat_3_4_0_account_migrates_once(store):
     account_340(store)
     row = store.read(USER)
     assert row["state"] == "PAUSED"
-    assert row["configuration"]["strategy_version"] == "3.6.0"
+    assert row["configuration"]["strategy_version"] == "3.7.0"
     assert row["configuration"]["volume_lookback"] == 7
     assert store.events(USER, kind="configuration_migration")[0]["payload"]["from"] == "3.4.0"
     assert store.read(USER)["revision"] == row["revision"]
@@ -273,4 +277,4 @@ def test_open_exposure_postpones_the_3_4_0_migration(store, exposure):
     assert row["configuration"]["strategy_version"] == "3.4.0"
     with store.sessions.begin() as db:
         db.query(type(record)).filter_by(user_id=USER).delete()
-    assert store.read(USER)["configuration"]["strategy_version"] == "3.6.0"
+    assert store.read(USER)["configuration"]["strategy_version"] == "3.7.0"

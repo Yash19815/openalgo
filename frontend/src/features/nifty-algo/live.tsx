@@ -231,9 +231,14 @@ export function AccountSummary() {
 // Indicators ------------------------------------------------------------------
 
 /** An indicator's reading in the units a chart shows it in. */
-function reading(name: string, value: unknown): string {
+function reading(name: string, value: unknown, readiness: DataRecord): string {
   const parts = record(value) as Record<string, Numeric>
-  if (name === 'pcr' && typeof value === 'number') return ratio(value)
+  if (name === 'pcr' && typeof value === 'number') {
+    const strikes = list(readiness.strikes).length
+    return strikes
+      ? `${ratio(value)} over ${strikes} strikes (whole chain ${ratio(readiness.chain_value as Numeric)}, information only)`
+      : ratio(value)
+  }
   if (typeof value === 'number' || typeof value === 'string') return amount(value)
   if (name === 'supertrend' && 'value' in parts)
     return `${amount(parts.value)} (${amount(parts.distance)} from price)`
@@ -295,7 +300,7 @@ export function IndicatorsPanel() {
                 {
                   header: 'Reading',
                   numeric: true,
-                  cell: ([name, state]) => reading(name, state.value),
+                  cell: ([name, state]) => reading(name, state.value, record(data.pcr_readiness)),
                 },
                 { header: 'Direction', cell: ([, state]) => direction(state.direction) },
                 {

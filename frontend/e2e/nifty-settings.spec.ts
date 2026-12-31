@@ -1,17 +1,18 @@
 import { expect, type Page, test } from '@playwright/test'
 
 const current = {
-  strategy_version: '3.6.0', confidence_method: 'five-indicator-v2-pinned',
+  strategy_version: '3.7.0', confidence_method: 'five-indicator-v2-pinned',
   atr_period: 20, atr_multiplier: 2, crossover_freshness: null as number | null, selection: 'ATM',
-  monthly_loss_limit: '2000', monthly_profit_target: null,
+  monthly_loss_limit: '2000', monthly_profit_target: null, pcr_strike_window: 4,
   macd_zero_required: true, previous_candle_break: true, volume_confirmation: true,
 }
 
 async function offlineWorkspace(page: Page, legacy: boolean) {
   let configuration = legacy ? { ...current, strategy_version: '3.2.0',
     confidence_method: 'five-indicator-v1', atr_period: 10, atr_multiplier: 3, crossover_freshness: 2,
-    // A stored 3.2.0 record: both rules off, and no volume setting at all.
-    macd_zero_required: false, previous_candle_break: false, volume_confirmation: undefined } : { ...current }
+    // A stored 3.2.0 record: both rules off, and no volume or strike setting at all.
+    macd_zero_required: false, previous_candle_break: false, volume_confirmation: undefined,
+    pcr_strike_window: undefined } : { ...current }
   const writes: { path: string; body: unknown }[] = []
   const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   await page.route('**/*', route => {

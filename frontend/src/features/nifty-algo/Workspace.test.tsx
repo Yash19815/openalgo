@@ -140,6 +140,31 @@ describe('NIFTY workspace', () => {
     expect(screen.getByText(/not a calibrated win probability/)).toBeInTheDocument()
   })
 
+  it.each([
+    [
+      { strikes: [24900, 24950, 25000, 25050, 25100], chain_value: 0.66 },
+      '1.21 over 5 strikes (whole chain 0.66, information only)',
+    ],
+    [
+      { strikes: [24900, 24950, 25000, 25050, 25100], chain_value: null },
+      '1.21 over 5 strikes (whole chain Unavailable, information only)',
+    ],
+    [{}, '1.21'],
+  ])('describes a put-call ratio with readiness %o', async (pcr_readiness, text) => {
+    api.read.mockImplementation(async (resource: string) =>
+      resource === 'indicators'
+        ? {
+            indicator_states: { pcr: { value: 1.21, gate: 'PASS', direction: 0 } },
+            pcr_readiness,
+          }
+        : resource === 'status'
+          ? { mode: 'PAPER_ONLY', state: 'PAUSED', revision: 1, ready: false, readiness: [] }
+          : []
+    )
+    renderPage('signals')
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
   it('allows Start only when backend readiness is true', async () => {
     api.read.mockImplementation(async (resource: string) =>
       resource === 'status'

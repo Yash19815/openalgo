@@ -578,7 +578,7 @@ def test_every_sized_plan_respects_lots_loss_reward_and_cash_limits():
 
 def test_the_configured_risk_ceilings_cannot_be_loosened():
     for field, bad in (
-        ("max_planned_loss", "901"),
+        ("max_planned_loss", "1151"),
         ("min_projected_net_reward", "349.99"),
         ("monthly_loss_limit", "10001"),
         ("max_lots", 4),

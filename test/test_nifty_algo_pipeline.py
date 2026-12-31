@@ -170,7 +170,7 @@ def assess_confirmed(native, now=NOW, rows=None, config=None):
     reading = ScheduledPCR(
         value=2,
         kind="OI",
-        scope="OFFLINE",
+        scope="OFFLINE:ATM_AND_4_STRIKES_EACH_SIDE",
         source_time=slot + timedelta(seconds=5),
         slot=slot,
         coverage=1,

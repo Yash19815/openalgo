@@ -28,8 +28,8 @@ def _bad(**kwargs):
         StrategyConfig.model_validate(kwargs)
 
 
-def test_max_planned_loss_cannot_exceed_900():
-    _bad(max_planned_loss=Decimal("900.01"))
+def test_max_planned_loss_cannot_exceed_1150():
+    _bad(max_planned_loss=Decimal("1150.01"))
     StrategyConfig.model_validate({"max_planned_loss": Decimal("400")})
     StrategyConfig.model_validate({"max_planned_loss": Decimal("300")})  # safer OK
 

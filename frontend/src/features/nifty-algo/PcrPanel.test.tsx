@@ -20,6 +20,9 @@ const REASONS = [
   'PCR_CONTRACT_ERROR',
   'PCR_CALL_TOTAL_ZERO',
   'PCR_EXPIRY_UNAVAILABLE',
+  'PCR_INDEX_PRICE_UNAVAILABLE',
+  'PCR_ATM_UNAVAILABLE',
+  'PCR_NEAR_STRIKE_MISSING',
   'MARKET_DATA_AUTH_UNAVAILABLE',
   'MASTER_FRESHNESS_UNVERIFIED',
   'MASTER_UNIVERSE_INVALID',
@@ -62,6 +65,38 @@ describe('scheduled PCR reading', () => {
     expect(text).toMatch(/[.] .+[.]$/)
     expect(await screen.findByText(text)).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/[A-Z]{3,}_[A-Z]/)
+  })
+
+  it('says how many strikes the ratio covers and shows the whole chain as information', async () => {
+    read.mockResolvedValue({
+      value: 1.21,
+      taken_at: '2026-11-19T05:00:04+00:00',
+      next_reading_at: null,
+      reason: null,
+      strikes: 9,
+      chain_value: 0.66,
+    })
+    renderPanel()
+    expect(await screen.findByText('1.21')).toBeInTheDocument()
+    expect(screen.getByText('Current reading, 9 strikes')).toBeInTheDocument()
+    expect(screen.getByText('Whole option chain')).toBeInTheDocument()
+    expect(screen.getByText('0.66')).toBeInTheDocument()
+    expect(screen.getByText('For information only. Entries do not use it.')).toBeInTheDocument()
+  })
+
+  it('shows a whole chain that could not be read as unavailable, never as zero', async () => {
+    read.mockResolvedValue({
+      value: 1.21,
+      taken_at: null,
+      next_reading_at: null,
+      reason: null,
+      strikes: 5,
+      chain_value: null,
+    })
+    renderPanel()
+    expect(await screen.findByText('Current reading, 5 strikes')).toBeInTheDocument()
+    expect(screen.getByText('Unavailable')).toBeInTheDocument()
+    expect(screen.queryByText('0.00')).not.toBeInTheDocument()
   })
 
   it('never displays a rounded value on the other side of a level', async () => {

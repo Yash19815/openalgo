@@ -220,7 +220,9 @@ released on rollover. Cache callbacks are removed on replacement/shutdown.
 The source cache preserves exchange timestamps and receipt times separately
 from display defaults. Angel's optional raw OI/volume fields remain missing
 when absent. Native master status must be dated today and match the connected
-broker. PCR uses every valid CE/PE in the selected dated master expiry, with
+broker. From 3.7.0 the entry rule's PCR counts the strikes near the money of a scheduled
+REST reading; see STRATEGY_ASSUMPTIONS.md. The websocket PCR of 3.3.0 and earlier uses every
+valid CE/PE in the selected dated master expiry, with
 paired strikes, no duplicate identities, no missing values, and bounded source
 age/skew. A malformed current master cannot silently reduce the universe.
 

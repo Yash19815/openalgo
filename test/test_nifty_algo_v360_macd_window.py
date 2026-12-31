@@ -32,8 +32,8 @@ from test.test_nifty_algo_macd_window import case_bars, evaluate, legacy_record,
 from test.test_nifty_algo_paper_executor import USER
 from test.test_nifty_algo_v340_legacy import digest
 from test.test_nifty_algo_v340_pcr import ist
+from test.test_nifty_algo_v340_rules import WHOLE, scheduled
 from test.test_nifty_algo_v340_rules import evaluate as evaluate_signal
-from test.test_nifty_algo_v340_rules import scheduled
 from test.test_nifty_algo_v350_pcr import SLOTS, session
 
 # The same fixtures, without importing names that every test argument would shadow.
@@ -96,7 +96,7 @@ def custom(version):
 def reading(version, value):
     """The latest reading of that version's own timetable: 09:30 or 09:50 IST."""
     slot = SIGNAL_AT - timedelta(minutes=30 if version == "3.4.0" else 10)
-    return scheduled(value, slot=slot, source_time=slot + timedelta(seconds=20))
+    return scheduled(value, slot=slot, source_time=slot + timedelta(seconds=20), scope=WHOLE)
 
 
 def decisions(monkeypatch, version):
@@ -119,7 +119,11 @@ def replayed(version):
     completed = (slot + timedelta(minutes=1)).isoformat()
     frame = confirmed_frame()
     frame["payload"]["configuration_id"] = IDENTITY[version]
-    frame["payload"]["pcr"].update(slot=slot.isoformat(), source_time=completed)
+    frame["payload"]["pcr"].update(
+        slot=slot.isoformat(),
+        source_time=completed,
+        scope="NIFTY:NFO:2026-12-01:ALL_LISTED_STRIKES",
+    )
     frame["payload"]["pcr_available_at"] = completed
     return replay.compare([frame, *tape()[1:]], config, config, splits())
 
@@ -127,11 +131,11 @@ def replayed(version):
 # The rule -------------------------------------------------------------------
 
 
-def test_the_new_version_is_3_6_0_without_an_age_limit():
-    config = StrategyConfig()
-    assert config.strategy_version == CURRENT_STRATEGY_VERSION == "3.6.0"
+@pytest.mark.parametrize("version", ("3.6.0", CURRENT_STRATEGY_VERSION))
+def test_3_6_0_and_later_have_no_age_limit(version):
+    config = StrategyConfig(strategy_version=version)
     assert config.crossover_freshness is None
-    # 3.4.0 and 3.5.0 are not websocket-PCR versions.
+    # 3.4.0 and later are not websocket-PCR versions.
     assert LEGACY_STRATEGY_VERSIONS == ("3.1.0", "3.2.0", "3.3.0")
 
 
@@ -404,7 +408,11 @@ def test_migration_removes_only_the_old_maximum(version, freshness, expected, ze
         version, crossover_freshness=freshness, macd_zero_required=zero_required
     ).model_dump(mode="json")
     migrated = migrate_configuration(record).model_dump(mode="json")
-    assert migrated == record | {"strategy_version": "3.6.0", "crossover_freshness": expected}
+    assert migrated == record | {
+        "strategy_version": "3.7.0",
+        "crossover_freshness": expected,
+        "pcr_strike_window": 4,
+    }
 
 
 @pytest.mark.parametrize(
@@ -431,7 +439,7 @@ def test_older_versions_migrate_by_the_same_rule(version, freshness, expected):
     if version == "3.3.0":
         record["confidence_method"] = "five-indicator-v2-pinned"
     migrated = migrate_configuration(record)
-    assert migrated.strategy_version == "3.6.0"
+    assert migrated.strategy_version == "3.7.0"
     assert migrated.crossover_freshness == expected
     assert migrated.atr_period == 17
 
@@ -450,8 +458,10 @@ def test_migration_refuses_a_null_the_old_version_never_allowed(version):
 
 @pytest.mark.parametrize("limit", (None, 0, 2, 20))
 def test_a_limit_chosen_in_3_6_0_is_kept(limit):
-    chosen = StrategyConfig(crossover_freshness=limit)
-    assert migrate_configuration(chosen.model_dump(mode="json")) == chosen
+    chosen = StrategyConfig(strategy_version="3.6.0", crossover_freshness=limit)
+    migrated = migrate_configuration(chosen.model_dump(mode="json"))
+    assert migrated.crossover_freshness == limit
+    assert migrate_configuration(migrated.model_dump(mode="json")) == migrated
 
 
 def account(store, config):
@@ -467,11 +477,11 @@ def test_a_flat_account_migrates_once_and_stays_paused(store, version):
     account(store, saved(version))
     row = store.read(USER)
     assert row["state"] == "PAUSED"
-    assert row["configuration"]["strategy_version"] == "3.6.0"
+    assert row["configuration"]["strategy_version"] == "3.7.0"
     assert row["configuration"]["crossover_freshness"] is None
     assert row["configuration"]["macd_zero_required"] is False
     payload = store.events(USER, kind="configuration_migration")[0]["payload"]
-    assert (payload["from"], payload["to"]) == (version, "3.6.0")
+    assert (payload["from"], payload["to"]) == (version, "3.7.0")
     assert store.read(USER)["revision"] == row["revision"]
 
 
@@ -512,4 +522,4 @@ def test_open_exposure_postpones_the_3_5_0_migration(store, exposure):
         db.query(type(record)).filter_by(user_id=USER).delete()
     row = store.read(USER)
     assert row["state"] == "PAUSED"
-    assert row["configuration"]["strategy_version"] == "3.6.0"
+    assert row["configuration"]["strategy_version"] == "3.7.0"

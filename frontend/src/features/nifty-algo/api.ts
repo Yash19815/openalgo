@@ -23,6 +23,10 @@ export interface PcrStatus {
   taken_at: string | null
   next_reading_at: string | null
   reason: string | null
+  /** How many strikes the value covers. Null while an older version is held. */
+  strikes: number | null
+  /** The ratio over every listed strike. Information only: no entry uses it. */
+  chain_value: number | null
 }
 
 export const niftyKeys = { all: ['nifty-algo'] as const }

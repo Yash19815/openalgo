@@ -1,6 +1,6 @@
 # Strategy assumptions and rule provenance
 
-Current strategy configuration: 3.6.0. The strategy is a research hypothesis, not a
+Current strategy configuration: 3.7.0. The strategy is a research hypothesis, not a
 calibrated probability model or a claim of historical profitability.
 
 The current phase requirements in PAPER_SYSTEM_DESIGN.md supersede the older
@@ -15,7 +15,7 @@ later changes.
 - Profit target: a deterministic strength-sensitive percentage between 10% and 15% of entry premium.
 - Five mandatory gates, completed 5-minute entries and 15-minute confirmation, independent risk approval, long NIFTY CE/PE only, isolated paper execution.
 
-## Entry rules in 3.6.0
+## Entry rules in 3.7.0
 
 Provenance: the 3.4.0 PCR levels, the MACD zero line and the candle and volume
 confirmation come from a secondary summary of the video. They are not verified
@@ -25,9 +25,10 @@ times, the retry timing, the validity allowance and the 20-candle volume
 average are the owner's implementation choices, not claims about the video.
 Every rule below remains a research assumption.
 
-| Rule | 3.4.0 to 3.6.0 | 3.3.0 and earlier |
+| Rule | 3.4.0 to 3.7.0 | 3.3.0 and earlier |
 | --- | --- | --- |
 | PCR source | One reading over REST per slot: every 10 minutes from 09:30 to 14:40 IST (3.4.0: hourly, 09:30 to 14:30) | Websocket quotes at most 90 seconds old and 5 seconds apart |
+| PCR strikes (`pcr_strike_window`) | 3.7.0: ATM and 4 strikes on each side by default, 2 to 20 allowed. 3.4.0 to 3.6.0: every listed strike | Every listed strike |
 | PCR below 1.0 | CE blocked, PE allowed | The same |
 | PCR from 1.0 to below 1.5 | Neutral: both sides allowed, no PCR points | Both sides blocked |
 | PCR 1.5 and above | CE allowed, PE blocked | The same |
@@ -36,11 +37,32 @@ Every rule below remains a research assumption.
 | Previous candle (`previous_candle_break`) | On by default: CE closes above the previous high, PE below the previous low | Off by default |
 | Volume (`volume_confirmation`, `volume_lookback`) | On by default: the latest closed 5-minute futures candle has more volume than the average of the 20 closed candles before it | No such rule |
 
-**The scheduled reading.** Each reading covers every listed CE and PE strike of
+**The strikes counted from 3.7.0.** The ratio of the entry rule and of the strength
+score counts the ATM strike and `pcr_strike_window` strikes on each side, in consecutive
+50-point steps. ATM is found by `contract_resolver.atm_reference` from the NIFTY index
+price, which is requested in the same call as the option chain. The strikes stay fixed
+for that reading and are chosen again at the next one. Each strike needs a CE and a PE
+with a valid quote. A missing index price, ATM strike, near strike or near quote rejects
+the reading, which is retried; it never falls back to the whole chain or to fewer
+strikes, and a gap near the money is not bridged with a strike farther out.
+
+The whole-chain ratio is still computed as described below and stored beside the other
+one, with both sets of totals, the index price, the ATM strike and the strikes used. It
+is information only. A failed far quote stores it as unavailable and does not reject the
+reading. A reading is used only by the strategy version and window it was taken for.
+
+Resolution note, 2026-12-31: on that day the whole chain gave 0.66 at 13:00, and at
+14:01 the strikes near the money gave 1.35 (2 each side) and 1.21 (5 each side). The
+owner chose 4 each side. This is a hypothesis: one day at two different times does not
+show that the ratio near the money predicts better, and the change has not been shown to
+be profitable.
+
+**The scheduled reading.** Each reading fetches every listed CE and PE strike of
 one expiry in today's verified instrument master, requested through the shared
-multi-quote service with its own batching and rate limits. The ratio is total
+multi-quote service with its own batching and rate limits. The whole-chain ratio is total
 put OI over total call OI, or volume when `pcr_kind` is `VOLUME`. A missing or
-errored contract, or a call total of zero, rejects the whole reading; nothing is
+errored contract, or a call total of zero, rejects the whole-chain ratio (up to 3.6.0,
+the reading); nothing is
 estimated or filled in. A strike listed with only a CE or only a PE is normal: its
 one contract counts in its side's total, and the number of such strikes is logged
 with the reading. A list with no CE or no PE at all is rejected. OI of zero on a
@@ -65,7 +87,11 @@ fetched on a closed day, outside the session, or by Assess native history.
 counts closed candles, not candles of today. A missing or invalid volume makes
 the rule unavailable and blocks the entry.
 
-**Moving from 3.5.0.** Only the MACD crossover age limit changes. A saved
+**Moving from 3.6.0.** Every saved value is kept, including raised loss limits and the
+MACD crossover limit, and `pcr_strike_window` 4 is added. The same safeguards apply as
+below.
+
+**Moving from 3.5.0.** The strikes counted and the MACD crossover age limit change. A saved
 `crossover_freshness` of 2 or more becomes null, meaning no limit. A stricter 0 or 1 is the
 trader's choice and is kept, and so is every other setting, including the
 zero-line switch. The migration waits until there is no open position and no
@@ -103,8 +129,9 @@ VWAP requirements then apply to that suffix unchanged. Before this, one missing
 minute anywhere in the nine-day window blocked every signal until that day left
 the window.
 
-PCR defaults to OI, with volume explicitly selectable. Scope is one dated
-expiry's full native master strike universe, not the 47-strike tracker window.
+PCR defaults to OI, with volume explicitly selectable. Up to 3.6.0 the scope is one dated
+expiry's full native master strike universe, not the 47-strike tracker window; 3.7.0
+counts the strikes near the money as described above.
 An optional `pcr_expiry` preserves a selected expiry; otherwise the nearest
 eligible expiry is chosen. Up to 3.3.0 CE and PE must cover identical strikes, the
 maximum source age is 90 seconds, the maximum cross-leg skew is five seconds and
@@ -140,10 +167,10 @@ evidence remains applicable to its pinned configurations; the 20/2 suite is sepa
 
 ## The planned loss and monthly loss limits
 
-| Setting | Default | 3.6.0 allows | 3.1.0 to 3.5.0 allow |
-| --- | --- | --- | --- |
-| `max_planned_loss` | 400 | 0 to 900 | 0 to 400 |
-| `monthly_loss_limit` | 2000 | 0 to 10000 | 0 to 2000 |
+| Setting | Default | 3.7.0 allows | 3.6.0 allows | 3.1.0 to 3.5.0 allow |
+| --- | --- | --- | --- | --- |
+| `max_planned_loss` | 400 | 0 to 1150 | 0 to 900 | 0 to 400 |
+| `monthly_loss_limit` | 2000 | 0 to 10000 | 0 to 10000 | 0 to 2000 |
 
 Resolution note, 2026-12-30: contracts are ATM or ITM in the nearest expiry. With the
 8% stop, one lot of 65, one tick of slippage and the estimated charges and buffer, a
@@ -151,14 +178,17 @@ limit of 400 refuses an ask above about 63.65, so signals would rarely become pa
 trades. The owner accepts a planned loss of up to 900 a trade, in paper trading only,
 which fits an ask up to about 157.40. Values above 400 are not approved for live use.
 
+Resolution note, 2026-12-31: 3.7.0 raises the ceiling to 1150, again in paper trading
+only, which fits an ask up to about 204.30. It has not been shown to be profitable.
+
 The planned loss is an estimate at the stop price; a gap through the stop can lose
 more. A larger limit also admits two or three lots of a cheaper option when the score
-allows them. One planned loss near 900 is above the 1.5% daily loss gate (300 on
+allows them. One planned loss near 1150 is above the 1.5% daily loss gate (300 on
 20,000), as 400 already was, so a full loss still ends the day. The profit lock at 400
 with its 350 floor is a separate setting and did not change.
 
-No saved setting is changed automatically, and moving an older record to 3.6.0 keeps
-the old ceilings.
+No saved setting is changed automatically. Moving a record to 3.7.0 never brings in more
+than its own version allowed.
 
 ## The MACD crossover age
 
@@ -215,7 +245,7 @@ ATM; it refuses a missing adjacent strike instead of substituting a deeper one.
 Pending primary entries expire at the earliest of their TTL, configured entry
 cutoff, 14:45 IST and five minutes before session close, including replay.
 
-## Strength method: five-indicator-v2-pinned (3.3.0 to 3.6.0)
+## Strength method: five-indicator-v2-pinned (3.3.0 to 3.7.0)
 
 Scoring runs only after every mandatory gate passes. Each component is clipped
 to [0,1], receives weight 0.2 and contributes at most 20 points:

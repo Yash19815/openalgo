@@ -214,7 +214,7 @@ def warmed_frame(at=NOW):
 
 
 def confirmed_frame(at=NOW):
-    """A frame that also passes the 3.4.0 zero-line, candle, volume and PCR rules."""
+    """A frame that also passes the current zero-line, candle, volume and PCR rules."""
     row = warmed_frame(at)
     bars = row["payload"]["minute_bars"]
     opening = len(bars) - 75
@@ -237,7 +237,9 @@ def confirmed_frame(at=NOW):
     # The 10:20 reading, available from the completion of its fetch.
     completed = (at - timedelta(minutes=9)).isoformat()
     row["payload"]["pcr"].update(
-        slot=(at - timedelta(minutes=10)).isoformat(), source_time=completed
+        slot=(at - timedelta(minutes=10)).isoformat(),
+        source_time=completed,
+        scope="NIFTY:NFO:2026-12-01:ATM_AND_4_STRIKES_EACH_SIDE",
     )
     row["payload"]["pcr_available_at"] = completed
     return row
