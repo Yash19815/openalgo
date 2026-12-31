@@ -11,10 +11,12 @@ from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from database.nifty_algo_db import StateConflict
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
 from .assessment import assess_current
+from .auto_mode import entry_phase
 from .calendar import IST
 from .config import LEGACY_STRATEGY_VERSIONS, StrategyConfig, active_configuration
 from .contract_resolver import Resolver, SelectionUnavailable
@@ -29,6 +31,7 @@ from .safe_logging import log_failure
 from .shadow import ShadowBook
 
 _ATTACH_LOCKS = KeyedLocks(name="nifty-paper-attach")
+AUTO_ATTACH_JOB = "nifty-paper:auto-attach"
 logger = get_logger(__name__)
 
 
@@ -94,6 +97,10 @@ class NiftyRunner:
         self.socket_ref = None
         self.closed = False
         self.recording_feed = None
+        # What keeps entries from being ready, for as long as it does. last_issue
+        # moves on to "awaiting the next candle" once an assessment has aged.
+        self.feed_issue = None
+        self.unready_reason = None
 
     def _lease(self, now):
         if self.closed:
@@ -105,6 +112,7 @@ class NiftyRunner:
             payload={
                 "entries_ready": self.ready,
                 "reason": self.last_issue,
+                "waiting_for": self.feed_issue or self.unready_reason,
                 "started_at": self.started_at.isoformat(),
                 "last_boundary": self.last_boundary,
                 "configuration_id": self.assessed_configuration_id,
@@ -121,7 +129,7 @@ class NiftyRunner:
             self.last_issue = "AWAITING_NEXT_COMPLETED_ENTRY_BAR"
         if self.client is not None and (not self.client.connected or not self.client.authenticated):
             self.ready = False
-            self.last_issue = "MARKET_DATA_DISCONNECTED"
+            self.last_issue = self.feed_issue = "MARKET_DATA_DISCONNECTED"
         if not self._lease(now):
             return {"reason": "RUNNER_OWNED_ELSEWHERE"}
         if not self.recovery_complete or (
@@ -148,7 +156,7 @@ class NiftyRunner:
         except ValueError:
             entry_configuration_valid = False
             self.ready = False
-            self.last_issue = "CONFIGURATION_INCOMPATIBLE"
+            self.last_issue = self.unready_reason = "CONFIGURATION_INCOMPATIBLE"
             try:
                 config = StrategyConfig.model_validate(state["configuration"])
             except ValueError:
@@ -167,11 +175,14 @@ class NiftyRunner:
             # using its pinned inputs. It cannot authorize a primary/shadow entry.
         if self.assessed_configuration_id != config.version_id:
             self.ready = False
+        # Before the feed: ending the day needs no market data.
+        self._auto_stop(state, config, now)
         self.executor.config = config
         key = None
         if self.assessment is None:
             try:
                 key = self._native_feed(config, now)
+                self.feed_issue = None
             except Exception as exc:
                 issue = (
                     ", ".join(exc.reasons)
@@ -182,6 +193,7 @@ class NiftyRunner:
                     log_failure(logger, "NIFTY data pipeline", exc)
                     self.store.record_event(self.user_id, "data_blocked", {"reason": issue}, now)
                 self.ready, self.last_issue = False, issue
+                self.feed_issue = issue.split(", ")[0]
                 self._lease(now)
                 return None
         # Startup and reconnect establish a new causal floor. Retry only within
@@ -222,7 +234,7 @@ class NiftyRunner:
             )
             if retry:
                 self.ready = False
-                self.last_issue = "COMPLETED_CANDLE_TEMPORARILY_UNAVAILABLE"
+                self.last_issue = self.unready_reason = "COMPLETED_CANDLE_TEMPORARILY_UNAVAILABLE"
                 return None
             if not self.store.finish_assessment(
                 self.user_id, self.owner, boundary, config.version_id, claim_id, observed_at
@@ -248,6 +260,7 @@ class NiftyRunner:
                 and entry_configuration_valid
             )
             self.last_issue = None if self.ready else "; ".join(decision["reasons"])
+            self.unready_reason = None if self.ready else self._unready_reason(decision)
             decision = self.store.record_decision(self.user_id, decision)
             self.publish({"kind": "decision", "decision_id": decision["decision_id"]})
             self._research(decision, config, now)
@@ -355,7 +368,7 @@ class NiftyRunner:
         except (TimeoutError, ConnectionError):
             retry = True
             self.ready = False
-            self.last_issue = "HISTORY_TEMPORARILY_UNAVAILABLE"
+            self.last_issue = self.unready_reason = "HISTORY_TEMPORARILY_UNAVAILABLE"
         except OrderRefused as exc:
             self.last_issue = ", ".join(exc.reasons)
             self.ready = False
@@ -364,7 +377,7 @@ class NiftyRunner:
             # Never log broker credentials, API bodies or arbitrary error strings.
             log_failure(logger, "NIFTY assessment pipeline", exc)
             self.ready = False
-            self.last_issue = "DATA_PIPELINE_UNAVAILABLE"
+            self.last_issue = self.unready_reason = "DATA_PIPELINE_UNAVAILABLE"
             self.store.record_event(self.user_id, "data_blocked", {"reason": self.last_issue}, now)
         finally:
             if not attempt_finished:
@@ -380,8 +393,77 @@ class NiftyRunner:
             # Shadows follow the primary attempt, so a pending primary BUY takes precedence.
             if shadow_decision is not None:
                 self._shadow_entry(shadow_decision, config, now)
-            self._lease(self.clock() if now is None else now)
+            # The start checks the lease's own evidence, so it follows the renewal.
+            if (
+                self._lease(self.clock() if now is None else now)
+                and attempt_finished
+                and self.ready
+            ):
+                self._auto_start(config, now)
         return None
+
+    def _unready_reason(self, decision):
+        """The first thing that keeps this assessment from allowing entries, as one code."""
+        for check in decision["checks"]:
+            if check["state"] == "UNAVAILABLE" or (
+                check["rule"] == "R-WARMUP" and check["state"] != "PASS"
+            ):
+                if check["rule"] == "R-WARMUP":
+                    return "WARMUP_REQUIRED"
+                if check["rule"] == "R-PCR":
+                    return (decision.get("pcr_readiness") or {}).get("reason") or "R-PCR"
+                return check["rule"]
+        for reason in ("MASTER_FRESHNESS_UNVERIFIED", "SESSION_VWAP_INCOMPLETE"):
+            if reason in decision["reasons"]:
+                return reason
+        return "CONFIGURATION_INCOMPATIBLE" if self.reconciled else "RECONCILIATION_REQUIRED"
+
+    def _auto_start(self, config, now):
+        """Auto mode's start: the Start button's own path, once a trading day."""
+        try:
+            now = max(now, self.clock())
+            if (
+                not self.store.auto_mode(self.user_id)["enabled"]
+                or entry_phase(self.store, self.user_id, config, now) != "OPEN"
+                or self.store.auto_mode_block(self.user_id, now)
+            ):
+                return
+            state = self.store.read(self.user_id)
+            if state["state"] == "RUNNING" or self.store.trading_mode(self.user_id)["mode"] != (
+                "PAPER"
+            ):
+                return
+            try:
+                self.store.change(
+                    self.user_id, state["revision"], action="start", source="auto", now=now
+                )
+            except StateConflict as refused:
+                # Without a code another control landed first; look again next time.
+                if refused.codes:
+                    self.store.record_auto_refusal(self.user_id, refused.codes, now)
+                return
+            self.publish({"kind": "auto_mode", "action": "start"})
+        except Exception as error:
+            log_failure(logger, "NIFTY auto mode start", error)
+
+    def _auto_stop(self, state, config, now):
+        """Auto mode's stop: after the last entry time, once nothing is open."""
+        try:
+            if state["state"] != "RUNNING":
+                return
+            auto = self.store.auto_mode(self.user_id)
+            if not auto["enabled"] or entry_phase(self.store, self.user_id, config, now) != (
+                "CLOSED"
+            ):
+                return
+            self.store.change(
+                self.user_id, state["revision"], action="stop", source="auto", now=now
+            )
+            self.publish({"kind": "auto_mode", "action": "stop"})
+        except StateConflict:
+            return  # Exposure is still open, or today's stop is already made.
+        except Exception as error:
+            log_failure(logger, "NIFTY auto mode stop", error)
 
     def _pcr_reader(self, config):
         """Stored scheduled readings, or None for a held legacy version's own PCR."""
@@ -1116,6 +1198,41 @@ def _attach_runner(app, scheduler, user_id):
     return runner
 
 
+def keep_auto_mode_attached(app, scheduler):
+    """Attach the monitor of every Auto mode user that has none.
+
+    Startup restores every monitor by itself. With Auto mode on nobody may be
+    there to connect one that failed to come back, so it is tried each minute.
+    """
+
+    def job():
+        with app.app_context():
+            try:
+                waiting = [
+                    user_id
+                    for user_id in app.extensions["nifty_algo_store"].auto_mode_users()
+                    if user_id not in app.extensions.get("nifty_algo_runners", {})
+                ]
+                if waiting and app.extensions.get("nifty_algo_restore_unavailable"):
+                    restore_runners(app, scheduler)
+                    return
+                for user_id in waiting:
+                    attach_runner(app, scheduler, user_id)
+            except Exception as error:
+                log_failure(logger, "NIFTY auto mode monitor attachment", error)
+
+    scheduler.add_job(
+        job,
+        "interval",
+        seconds=60,
+        id=AUTO_ATTACH_JOB,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=30,
+        replace_existing=True,
+    )
+
+
 def restore_runners(app, scheduler):
     from sqlalchemy import select
 
@@ -1138,6 +1255,8 @@ def restore_runners(app, scheduler):
         from utils.shutdown import register_shutdown_hook
 
         def shutdown():
+            if scheduler.get_job(AUTO_ATTACH_JOB):
+                scheduler.remove_job(AUTO_ATTACH_JOB)
             for user_id, runner in list(app.extensions.get("nifty_algo_runners", {}).items()):
                 prefix = "nifty-paper:" + sha256(user_id.encode()).hexdigest()[:24]
                 for suffix in (":pcr", ":capture", ":reports", ":entries", ":protect"):

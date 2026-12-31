@@ -98,6 +98,7 @@ MIGRATIONS = [
     ("migrate_alert_channels.py", "Alert Channels (/alerts, Slack and Discord webhooks)"),
     ("migrate_password_reset_grants.py", "Password Reset Grants (single-use, expiring resets)"),
     ("migrate_sandbox_charges.py", "Sandbox Brokerage and Statutory Charges"),
+    ("migrate_nifty_auto_mode.py", "NIFTY Algo Auto Mode Switch"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,
@@ -115,6 +116,8 @@ REQUIRED_MIGRATIONS = frozenset(
         "migrate_password_reset_grants.py",
         # Without its funds columns every sandbox order is refused.
         "migrate_sandbox_charges.py",
+        # Without its table the NIFTY Algo controls fail.
+        "migrate_nifty_auto_mode.py",
     }
 )
 

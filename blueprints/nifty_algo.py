@@ -16,6 +16,7 @@ from database.nifty_algo_db import NiftyStore, StateConflict
 from extensions import socketio
 from services.nifty_algo import calendar as nifty_calendar
 from services.nifty_algo.analytics_report import analytics_pdf, comparative_pdf
+from services.nifty_algo.auto_mode import auto_mode_status
 from services.nifty_algo.config import StrategyConfig, active_configuration
 from services.nifty_algo.ledger_analytics import AnalyticsDataError
 from services.nifty_algo.paper_executor import NiftyPaperExecutor
@@ -242,18 +243,57 @@ def control(action):
 @nifty_algo_bp.route("/runner", methods=["POST"])
 @check_session_validity
 def prepare_runner():
-    from blueprints.python_strategy import SCHEDULER
-    from services.nifty_algo.runner import attach_runner
-
-    if SCHEDULER is None or not SCHEDULER.running:
+    if not _attach_monitor(session["user"]):
         return jsonify(
             status="error",
             code="SCHEDULER_UNAVAILABLE",
             message="Native Python strategy scheduler is unavailable.",
         ), 409
-    store().read(session["user"])
-    attach_runner(current_app._get_current_object(), SCHEDULER, session["user"])
     return success({"state": "MONITOR_ATTACHED", "mode": "PAPER_ONLY"})
+
+
+def _attach_monitor(user_id):
+    """Connect the owner's monitor. False when the shared scheduler is not running."""
+    from blueprints.python_strategy import SCHEDULER
+    from services.nifty_algo.runner import attach_runner
+
+    if SCHEDULER is None or not SCHEDULER.running:
+        return False
+    store().read(user_id)
+    attach_runner(current_app._get_current_object(), SCHEDULER, user_id)
+    return True
+
+
+@nifty_algo_bp.route("/auto-mode", methods=["GET", "POST"])
+@check_session_validity
+def auto_mode():
+    """The Auto mode switch and what it says about today."""
+    user = session["user"]
+    if request.method == "POST":
+        body = request.get_json(silent=True)
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"enabled", "revision"}
+            or type(body["enabled"]) is not bool
+            or type(body["revision"]) is not int
+            or body["revision"] < 1
+        ):
+            return jsonify(
+                status="error", message="Provide enabled and a positive integer revision"
+            ), 400
+        store().set_auto_mode(user, body["revision"], body["enabled"])
+        if body["enabled"]:
+            try:
+                # Without a monitor nothing would ever start. The switch is saved
+                # either way, and the status says when the monitor is missing.
+                _attach_monitor(user)
+            except Exception as error:
+                log_failure(logger, "NIFTY auto mode monitor attachment", error)
+    today = auto_mode_status(store(), user, _runner_status(user))
+    current = store().auto_mode(user)
+    return success(
+        {"enabled": current["enabled"], "revision": current["revision"], "status": today}
+    )
 
 
 @nifty_algo_bp.route("/signals")

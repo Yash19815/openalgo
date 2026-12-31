@@ -37,6 +37,52 @@ Then:
 7. Review readiness, five indicator states, PCR scope and rejection reasons. Start remains disabled until the backend's current readiness passes.
 8. Start during the allowed session/window (entries 10:30–14:45 IST, flat by 15:10). New entries still require a newly completed qualifying bar and final atomic risk approval — at most one primary BUY per session, within the saved planned-loss limit (₹400 by default).
 
+## Auto mode
+
+Auto mode does step 8 for you on each trading day and stops the strategy afterwards.
+It is off until you turn it on with the **Auto mode** switch beside the strategy
+buttons on the **Overview** section. It runs on the server, so no page has to be open.
+
+What it needs each day:
+
+- OpenAlgo is running. If it starts late, entries start at the first assessment that
+  passes every check.
+- The broker is logged in. Auto mode does not log in for you.
+- This year's NSE calendar is approved, and today's contract list is downloaded.
+
+What it does:
+
+- **Starts** entries between 09:15 IST and your last entry time (`entry_before`), once
+  every startup check is ready. The entry window and every entry rule still apply.
+- **Stops** the strategy after the last entry time, once no position and no order is
+  open. It never closes a position. Stops, targets and the 15:10 exit work as before.
+
+The line under the switch says what is happening today:
+
+| Line | Meaning |
+| --- | --- |
+| Off | Nothing happens by itself. A reason is shown if a new strategy version turned it off. |
+| Waiting for 09:15 | Today is a trading day and it has not opened yet. |
+| Waiting for checks | A startup check is not ready. The reason follows, and it is tried again at each assessment. |
+| Started at | Entries are on since that time. |
+| Stopped at | Today's trading is over and Auto mode stopped the strategy. |
+| Not starting today | The reason follows, such as a holiday or something you did. |
+
+It does not start again on the same day after you pause, stop or save settings, or after
+a safety incident or the daily loss lock. You can still press **Start entries**. The next
+trading day starts normally. The kill switch, locks, cooldowns and incidents are never
+cleared by Auto mode, so a kill switch blocks it until you deal with it.
+
+Turning Auto mode off stops only future automatic starts and stops. It does not pause a
+running strategy or touch a position. Use **Pause entries** or **Stop strategy** for that.
+After a strategy update that changes its version, turn Auto mode on again yourself.
+
+`GET /api/nifty-algo/auto-mode` returns the switch, its revision and today's status as
+codes. `POST /api/nifty-algo/auto-mode` takes `enabled` and `revision`. Automatic starts
+and stops are recorded in `nifty_algo_event` with the source `auto`.
+
+## Controls and recovery
+
 `POST /api/nifty-algo/strategy/start` checks revision, runner lease, data
 readiness, configuration identity, reconciliation and persistent controls.
 Pause/Stop/Kill disable entries; the attached protective monitor keeps running.
@@ -56,6 +102,7 @@ is running. A failed owner attachment leaves its positions and ledger intact and
 does not prevent other owners from recovering. Status and Start report failed
 restoration as unavailable; successful attachment still begins unready until
 reconciliation and fresh data qualify it. Repeated restoration reuses named jobs.
+While Auto mode is on, a monitor that failed to attach is tried again every minute.
 
 ## Private files and backups
 

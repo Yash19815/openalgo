@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AnalyticsPanel } from './AnalyticsPanel'
+import { AutoMode } from './AutoMode'
 import {
   assessNativeHistory,
   controlNifty,
@@ -286,7 +287,10 @@ export default function Workspace() {
         </div>
 
         <TabsContent value="overview" className="space-y-6">
-          <Controls status={status.data} />
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <Controls status={status.data} />
+            <AutoMode />
+          </div>
           <AccountSummary />
           <MarketPanel />
           <IndicatorsPanel />

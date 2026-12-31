@@ -5,6 +5,12 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 SESSION_EXIT_BUFFER = timedelta(minutes=5)
+AUTO_MODE_OPEN = time(9, 15)
+
+
+def auto_mode_open(now):
+    """The instant from which Auto mode may start entries on the IST day of ``now``."""
+    return datetime.combine(now.astimezone(IST).date(), AUTO_MODE_OPEN, IST)
 
 
 def entry_cutoff(now, config, session_close=None):

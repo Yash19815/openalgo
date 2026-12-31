@@ -81,9 +81,9 @@ from blueprints.logging import logging_bp  # Import the logging blueprint
 from blueprints.master_contract_status import (
     master_contract_status_bp,  # Import the master contract status blueprint
 )
+from blueprints.nifty_algo import initialize_nifty, nifty_algo_bp
 from blueprints.oiprofile import oiprofile_bp  # Import the OI Profile blueprint
 from blueprints.oitracker import oitracker_bp  # Import the OI tracker blueprint
-from blueprints.nifty_algo import initialize_nifty, nifty_algo_bp
 from blueprints.openscript import openscript_bp  # Trader authored OpenScript sources
 from blueprints.openscript_runner import openscript_runner_bp  # Runs one saved strategy
 from blueprints.orders import orders_bp
@@ -290,6 +290,7 @@ def create_app():
     # Warming here means the first backtest does not pay it and boot does not
     # block on it.
     from portfolio import warm_analytics
+
     warm_analytics()
 
     # Exempt API endpoints from CSRF protection (they use API key authentication)
@@ -598,9 +599,7 @@ def create_app():
 
         from utils.url_redaction import redact_url_credentials
 
-        logger.warning(
-            f"CSRF Error on {redact_url_credentials(request.path)}: {error_description}"
-        )
+        logger.warning(f"CSRF Error on {redact_url_credentials(request.path)}: {error_description}")
 
         # Check if it's a CSRF error
         if "CSRF" in error_description or "csrf" in error_description.lower():
@@ -688,8 +687,7 @@ def create_app():
         from utils.url_redaction import redact_url_credentials
 
         logger.warning(
-            f"Rate limit exceeded for {request.remote_addr}: "
-            f"{redact_url_credentials(request.path)}"
+            f"Rate limit exceeded for {request.remote_addr}: {redact_url_credentials(request.path)}"
         )
 
         # For API requests, return JSON response
@@ -896,6 +894,18 @@ def setup_environment(app):
                 from services.nifty_algo.safe_logging import log_failure
 
                 log_failure(logger, "NIFTY runner restoration", error)
+
+            # On its own, so it can neither prevent that recovery nor be lost with it.
+            try:
+                from blueprints.python_strategy import SCHEDULER as auto_mode_scheduler
+                from services.nifty_algo.runner import keep_auto_mode_attached
+
+                if auto_mode_scheduler is not None:
+                    keep_auto_mode_attached(app, auto_mode_scheduler)
+            except Exception as error:
+                from services.nifty_algo.safe_logging import log_failure
+
+                log_failure(logger, "NIFTY auto mode monitor job", error)
 
             try:
                 from services.flow_scheduler_service import init_flow_scheduler
@@ -1122,7 +1132,6 @@ def shutdown_database_sessions(exception=None):
     from utils.db_sessions import remove_all_scoped_sessions
 
     remove_all_scoped_sessions()
-
 
 
 # Integrate the WebSocket proxy server with the Flask app. Where it runs is

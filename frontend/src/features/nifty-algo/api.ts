@@ -429,6 +429,25 @@ export async function preparePaperMonitor() {
   return response.data
 }
 
+/** Auto mode: the saved switch, and what the server says about today. */
+export interface AutoModeState {
+  enabled: boolean
+  revision: number
+  status: {
+    code: 'OFF' | 'WAITING_OPEN' | 'WAITING_CHECKS' | 'STARTED' | 'STOPPED' | 'NOT_TODAY'
+    reason: string | null
+    at: string | null
+  }
+}
+
+export async function saveAutoMode({
+  enabled,
+  revision,
+}: Pick<AutoModeState, 'enabled' | 'revision'>) {
+  const response = await webClient.post(`${base}/auto-mode`, { enabled, revision })
+  return response.data
+}
+
 // Risk, entry locks and calendar status (GET /risk) -------------------------
 
 export interface EntryLocks {
