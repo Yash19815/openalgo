@@ -8,6 +8,25 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: Auto mode
+
+- **OpenAlgo can now start and stop the NIFTY strategy by itself.** Turn on "Auto mode"
+  beside the strategy buttons on the Overview tab. From 09:15 on each trading day it
+  starts entries as soon as every startup check passes. It stops the strategy once no
+  new entry is possible and no position or order is open. No page has to be open.
+- **It is off until you turn it on.** OpenAlgo must be running and your broker must be
+  logged in. The broker login is still yours to do each day.
+- **It does not overrule you or a safety check.** After you pause, stop or save
+  settings, or after a safety incident or the daily loss lock, it does not start again
+  that day. You can still press Start. The kill switch stays on until you deal with it.
+- **It never closes a position.** Stops, targets and the 15:10 exit work as before, and
+  turning Auto mode off leaves a running strategy and its position alone.
+- **A new strategy version turns it off**, and the page says so. It works in sandbox
+  mode only. Entry rules, exits, limits and the strategy version are unchanged.
+- **On upgrade**, one small table is added by `upgrade/migrate_all.py` and at startup.
+  Restart OpenAlgo to apply it. This has not been tried through a full market day
+  with a real broker session. Details: [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: strategy 3.7.0
 
 - **The put-call ratio now counts only the strikes near the money.** The entry rule

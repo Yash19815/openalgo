@@ -160,6 +160,18 @@ const LABELS: Record<string, string> = {
   ISOLATED_PAPER_ACCOUNT: 'Separate sandbox account',
   AUTOMATION_LOOP: 'Strategy monitor',
   DATA_PIPELINE: 'Market data',
+  // Auto mode
+  STRATEGY_VERSION_CHANGED: 'The strategy version changed, so Auto mode was turned off',
+  PAPER_MODE_REQUIRED: 'Auto mode works only in sandbox mode',
+  USER_PAUSED: 'You paused entries',
+  USER_STOPPED: 'You stopped the strategy',
+  SETTINGS_SAVED: 'You saved settings',
+  SAFETY_INCIDENT_TODAY: 'A safety incident paused entries',
+  AUTO_ALREADY_STARTED: 'Auto mode already started entries once',
+  CONFIGURATION_INCOMPATIBLE: 'The saved settings need to be updated',
+  WEEKEND: 'The market is closed for the weekend',
+  HOLIDAY: 'The market is closed for a holiday',
+  SPECIAL_SESSION_DISABLED: 'Special trading sessions are not used',
   // Scheduled PCR readings
   PCR_FIRST_READING_PENDING:
     'The first reading of the day is taken at 09:30. New entries wait for it.',

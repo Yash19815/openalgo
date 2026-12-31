@@ -29,6 +29,7 @@ vi.mock('./api', () => ({
   saveConfiguration: api.save,
   assessNativeHistory: vi.fn(),
   preparePaperMonitor: vi.fn(),
+  saveAutoMode: vi.fn(),
   uploadCalendar: api.upload,
   approveCalendar: api.approve,
   rejectCalendar: api.reject,

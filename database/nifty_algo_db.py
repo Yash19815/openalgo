@@ -40,6 +40,7 @@ from services.nifty_algo import analytics
 from services.nifty_algo.config import StrategyConfig
 from services.nifty_algo.ledger_analytics import AnalyticsDataError, fill_facts
 from services.nifty_algo.research import experiment_snapshot, recording_cursor
+from services.nifty_algo.session_policy import auto_mode_open
 
 
 class Base(DeclarativeBase):
@@ -476,6 +477,27 @@ class NiftyMode(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class NiftyAutoMode(Base):
+    """The trader's Auto mode switch, and what Auto mode last did. No row means off.
+
+    Kept apart from the strategy configuration, whose fields make up its
+    ``version_id``. ``revision`` is the compare-and-set token of the switch
+    alone; an automatic start or stop does not move it.
+    """
+
+    __tablename__ = "nifty_algo_auto_mode"
+    user_id = Column(String(255), primary_key=True)
+    enabled = Column(Integer, nullable=False, default=0)
+    revision = Column(Integer, nullable=False, default=1)
+    changed_at = Column(DateTime(timezone=True), nullable=False)
+    change_source = Column(String(8), nullable=False)
+    change_reason = Column(String(64))
+    started_at = Column(DateTime(timezone=True))
+    stopped_at = Column(DateTime(timezone=True))
+    refused_at = Column(DateTime(timezone=True))
+    refusal = Column(JSON)
+
+
 class NiftyResearchRecording(Base):
     """Bounded research evidence; never an account, order or active configuration."""
 
@@ -635,7 +657,11 @@ MODE_HISTORY_LIMIT = 50
 
 
 class StateConflict(ValueError):
-    """The caller used an obsolete state revision."""
+    """The caller used an obsolete state revision, or a control is refused for ``codes``."""
+
+    def __init__(self, message="", codes=()):
+        super().__init__(message)
+        self.codes = list(codes)
 
 
 def _instant(value):
@@ -644,6 +670,24 @@ def _instant(value):
 
 
 _IST = ZoneInfo("Asia/Kolkata")
+
+
+#: The trader's controls that hold Auto mode for the rest of the day, as reasons.
+AUTO_MODE_BLOCKS = {
+    "pause": "USER_PAUSED",
+    "stop": "USER_STOPPED",
+    "configuration": "SETTINGS_SAVED",
+    "kill-switch": "KILL_SWITCH",
+}
+
+
+def _on_day(value, now):
+    """Whether a stored instant falls on the IST day of ``now``."""
+    return (
+        value is not None
+        and datetime.fromisoformat(_instant(value)).astimezone(_IST).date()
+        == now.astimezone(_IST).date()
+    )
 
 
 def _month_key(moment):
@@ -973,6 +1017,7 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
                                         )
                                     )
                                 return
+                            self._auto_mode_off(db, user_id, now, "STRATEGY_VERSION_CHANGED")
                             existing.revision += 1
                             existing.configuration = migrated.model_dump(mode="json")
                             existing.configuration_id = migrated.version_id
@@ -1060,9 +1105,12 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
                 "updated_at": _instant(row.updated_at),
             }
 
-    def change(self, user_id, revision, *, configuration=None, action=None):
+    def change(
+        self, user_id, revision, *, configuration=None, action=None, source="user", now=None
+    ):
+        """Apply one control. ``source`` is "auto" only when Auto mode itself acts."""
         self.ensure_user(user_id)
-        now = datetime.now(UTC)
+        now = now or datetime.now(UTC)
         values = {"revision": revision + 1, "updated_at": now}
         if configuration is not None:
             from services.nifty_algo.config import active_configuration
@@ -1093,39 +1141,18 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
                 configuration is not None
                 and (row.configuration or {}).get("strategy_version", "1.0.0")
                 != configuration.strategy_version
-                and (
-                    db.scalar(
-                        select(NiftyOrder.order_id)
-                        .where(
-                            NiftyOrder.user_id == user_id,
-                            NiftyOrder.status.in_(("PENDING", "PARTIAL")),
-                        )
-                        .limit(1)
-                    )
-                    or db.scalar(
-                        select(NiftyPosition.token).where(NiftyPosition.user_id == user_id).limit(1)
-                    )
-                )
             ):
-                raise StateConflict(
-                    "A strategy-version change requires no pending order or open position"
-                )
+                if self._open_exposure(db, user_id):
+                    raise StateConflict(
+                        "A strategy-version change requires no pending order or open position"
+                    )
+                self._auto_mode_off(db, user_id, now, "STRATEGY_VERSION_CHANGED")
             if action == "start":
-                if self._safety_reasons(db, user_id):
-                    raise StateConflict("Safety interlock requires operator recovery.")
-                lease = db.get(NiftyRunnerLease, user_id)
-                account = db.get(NiftyAccount, user_id)
-                if (
-                    row.killed
-                    or row.daily_locked
-                    or lease is None
-                    or account is None
-                    or not account.reconciled
-                    or datetime.fromisoformat(_instant(lease.expires_at)) <= now
-                    or self._fresh_runner_assessment(lease, row.configuration_id, now) is None
-                    or self.reconciliation_issues(user_id, _session=db)
-                ):
-                    raise StateConflict("Start prerequisites changed. Reload readiness.")
+                refusals = self._start_refusals(db, user_id, now)
+                if refusals:
+                    raise StateConflict("Start prerequisites changed. Reload readiness.", refusals)
+            if source == "auto":
+                self._claim_auto_action(db, user_id, row, action, now)
             if row.killed:
                 values["state"] = "KILLED"
             previous_target = None
@@ -1168,11 +1195,200 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
                 NiftyEvent(
                     user_id=user_id,
                     kind=action or "configuration",
-                    payload={"revision": revision + 1},
+                    payload={"revision": revision + 1, "source": source},
                     created_at=now,
                 )
             )
         return self.read(user_id)
+
+    @staticmethod
+    def _open_exposure(db, user_id):
+        """Whether any unresolved order or open position is recorded, whatever its age."""
+        return (
+            db.scalar(
+                select(NiftyOrder.order_id)
+                .where(
+                    NiftyOrder.user_id == user_id,
+                    NiftyOrder.status.in_(("PENDING", "PARTIAL")),
+                )
+                .limit(1)
+            )
+            is not None
+            or db.scalar(
+                select(NiftyPosition.token).where(NiftyPosition.user_id == user_id).limit(1)
+            )
+            is not None
+        )
+
+    def _start_refusals(self, db, user_id, now, *, ledger=True):
+        """Every reason entries may not start now. The one check of every start."""
+        row = db.get(NiftyState, user_id)
+        lease = db.get(NiftyRunnerLease, user_id)
+        account = db.get(NiftyAccount, user_id)
+        reasons = []
+        if row.killed:
+            reasons.append("KILL_SWITCH")
+        if row.daily_locked:
+            reasons.append("DAILY_LOCKOUT")
+        reasons.extend(self._safety_reasons(db, user_id))
+        if account is None or not account.reconciled:
+            reasons.append("RECONCILIATION_REQUIRED")
+        if lease is None:
+            reasons.append("RUNNER_NOT_ATTACHED")
+        elif datetime.fromisoformat(_instant(lease.expires_at)) <= now:
+            reasons.append("RUNNER_LEASE_LOST")
+        if self._fresh_runner_assessment(lease, row.configuration_id, now) is None:
+            reasons.append("READINESS_EVIDENCE_STALE")
+        if ledger and not reasons and self.reconciliation_issues(user_id, _session=db):
+            reasons.append("RECONCILIATION_BLOCKED")
+        return reasons
+
+    # Auto mode --------------------------------------------------------------
+
+    def auto_mode(self, user_id):
+        """The switch and what Auto mode last did. Reading it writes nothing."""
+        with self.sessions() as db:
+            return self._auto_mode_dict(db.get(NiftyAutoMode, user_id))
+
+    @staticmethod
+    def _auto_mode_dict(row):
+        if row is None:
+            row = NiftyAutoMode(enabled=0, revision=1)
+        return {
+            "enabled": bool(row.enabled),
+            "revision": row.revision,
+            "change_source": row.change_source,
+            "change_reason": row.change_reason,
+            "refusal": list(row.refusal or []),
+            **{
+                field: _instant(value) if (value := getattr(row, field)) else None
+                for field in ("changed_at", "started_at", "stopped_at", "refused_at")
+            },
+        }
+
+    def auto_mode_users(self):
+        with self.sessions() as db:
+            return list(db.scalars(select(NiftyAutoMode.user_id).where(NiftyAutoMode.enabled == 1)))
+
+    def set_auto_mode(self, user_id, revision, enabled, now=None):
+        """Turn the switch on or off. The strategy, its orders and positions are untouched."""
+        self.ensure_user(user_id)
+        now = now or datetime.now(UTC)
+        with self.sessions.begin() as db:
+            self._lock(db, user_id)
+            row = db.get(NiftyAutoMode, user_id)
+            if (row.revision if row else 1) != revision:
+                raise StateConflict("Auto mode changed. Reload before switching.")
+            if row is None:
+                row = NiftyAutoMode(user_id=user_id, revision=1)
+                db.add(row)
+            self._switch_auto_mode(db, row, enabled, now, "user")
+            return self._auto_mode_dict(row)
+
+    @staticmethod
+    def _switch_auto_mode(db, row, enabled, now, source, reason=None):
+        row.enabled, row.revision = int(enabled), row.revision + 1
+        row.changed_at, row.change_source, row.change_reason = now, source, reason
+        db.add(
+            NiftyEvent(
+                user_id=row.user_id,
+                kind="auto_mode",
+                payload={
+                    "enabled": bool(enabled),
+                    "revision": row.revision,
+                    "source": source,
+                    **({"reason": reason} if reason else {}),
+                },
+                created_at=now,
+            )
+        )
+
+    def _auto_mode_off(self, db, user_id, now, reason):
+        row = db.get(NiftyAutoMode, user_id)
+        if row is not None and row.enabled:
+            self._switch_auto_mode(db, row, False, now, "system", reason)
+
+    @staticmethod
+    def _auto_mode_block(db, user_id, now):
+        """Why Auto mode may not start again today, or None.
+
+        A control the trader used, or an incident that paused entries, at or
+        after the open holds for that day. An event without a source predates
+        Auto mode, so it was the trader's.
+        """
+        opened = auto_mode_open(now).astimezone(UTC)
+        events = db.scalars(
+            select(NiftyEvent)
+            .where(
+                NiftyEvent.user_id == user_id,
+                NiftyEvent.kind.in_((*AUTO_MODE_BLOCKS, "safety_incident")),
+                NiftyEvent.created_at >= opened,
+            )
+            .order_by(NiftyEvent.id.desc())
+        )
+        for event in events:
+            payload = event.payload or {}
+            if event.kind == "safety_incident":
+                if payload.get("mode") == "PAPER" and payload.get("severity") == "CRITICAL":
+                    return "SAFETY_INCIDENT_TODAY"
+            elif payload.get("source") != "auto":
+                return AUTO_MODE_BLOCKS[event.kind]
+        row = db.get(NiftyAutoMode, user_id)
+        if row is not None and _on_day(row.started_at, now):
+            return "AUTO_ALREADY_STARTED"
+        return None
+
+    def auto_mode_block(self, user_id, now):
+        with self.sessions() as db:
+            return self._auto_mode_block(db, user_id, now)
+
+    def start_refusals(self, user_id, now):
+        """What would refuse a start now, for display: read-only, so without the ledger check."""
+        with self.sessions() as db:
+            return self._start_refusals(db, user_id, now, ledger=False)
+
+    def _claim_auto_action(self, db, user_id, state, action, now):
+        """Record an automatic start or stop in the transaction that makes it.
+
+        Decided under the same lock as the change, so a restart or a second
+        runner cannot repeat it, and nothing that landed since the runner
+        looked is overruled.
+        """
+        row = db.get(NiftyAutoMode, user_id)
+        allowed = row is not None and row.enabled and not self._mode_reasons(db, user_id)
+        if allowed and action == "start":
+            allowed = state.state != "RUNNING" and self._auto_mode_block(db, user_id, now) is None
+        elif allowed:
+            allowed = (
+                action == "stop"
+                and state.state == "RUNNING"
+                and not _on_day(row.stopped_at, now)
+                and not self._open_exposure(db, user_id)
+            )
+        if not allowed:
+            raise StateConflict("Auto mode may not act now.")
+        if action == "start":
+            row.started_at, row.refused_at, row.refusal = now, None, None
+        else:
+            row.stopped_at = now
+
+    def record_auto_refusal(self, user_id, reasons, now):
+        """Keep why an automatic start was refused; an event only when that changes."""
+        with self.sessions.begin() as db:
+            self._lock(db, user_id)
+            row = db.get(NiftyAutoMode, user_id)
+            if row is None or list(row.refusal or []) == reasons:
+                return False
+            row.refusal, row.refused_at = reasons, now
+            db.add(
+                NiftyEvent(
+                    user_id=user_id,
+                    kind="auto_start_refused",
+                    payload={"reasons": reasons, "source": "auto"},
+                    created_at=now,
+                )
+            )
+            return True
 
     @staticmethod
     def _lock(db, user_id):

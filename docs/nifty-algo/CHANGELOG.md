@@ -1,5 +1,48 @@
 # NIFTY ALGO changelog
 
+## Auto mode — 2026-12-31 (unreleased)
+
+The server can start entries and stop the strategy by itself on each trading day. Off
+by default. The strategy version, `version_id` values, entry and exit rules, limits and
+the 30-second freshness rule are unchanged.
+
+### Added
+
+- An Auto mode switch per user, in its own table `nifty_algo_auto_mode`: on or off, a
+  revision, the last change, and when it last started, stopped or was refused. It is
+  not part of the strategy configuration.
+- **Start.** From 09:15 IST until `entry_before` on a day `nifty_session` reports as
+  TRADING, an assessment that leaves the runner ready sends the existing start action.
+  Every start check is decided there, under the ledger lock. A refusal is tried again
+  at the next assessment and recorded as `auto_start_refused` only when its reasons
+  change. Entries start at most once a day.
+- **Stop.** From `entry_before`, with no open position and no pending order, a running
+  strategy is stopped through the existing stop action, once a day. It stops at that
+  time even when the one entry of the day was used earlier. A paused or killed strategy
+  is left as it is.
+- **Same-day block.** A user pause, stop, saved settings, a kill switch or a safety
+  incident at or after 09:15 blocks an automatic start until the next trading day. The
+  daily loss lock refuses it through the existing start check. Auto mode clears none of
+  them, and its own stop does not count as a user stop.
+- A strategy version change turns the switch off with the reason
+  `STRATEGY_VERSION_CHANGED`. Any trading mode other than PAPER makes it do nothing.
+- `GET` and `POST /api/nifty-algo/auto-mode`, session-checked and CSRF-protected. The
+  POST takes `enabled` and `revision`, and answers 409 `REVISION_CONFLICT` when the
+  switch has changed since it was read.
+- `nifty_algo_event` rows for control actions carry a `source`: `auto` or `user`.
+
+### Monitoring after a restart
+
+- Startup already attaches every user's monitor, and a broker login needs no attachment:
+  the attached monitor uses the new session at its next assessment. A monitor that failed
+  to attach at startup stayed off until someone chose Connect monitor. While Auto mode is
+  on, it is now tried again every minute through `attach_runner`.
+
+### Upgrade
+
+- `upgrade/migrate_nifty_auto_mode.py` adds the table and is safe to run again. No saved
+  setting changes.
+
 ## 0.11.0 — 2026-12-31 (unreleased)
 
 Strategy 3.7.0. The put-call ratio counts the strikes near the money, and the planned

@@ -18,6 +18,7 @@ vi.mock('./api', () => ({
   saveConfiguration: vi.fn(),
   assessNativeHistory: api.assess,
   preparePaperMonitor: vi.fn(),
+  saveAutoMode: vi.fn(),
   uploadCalendar: vi.fn(),
   approveCalendar: vi.fn(),
   rejectCalendar: vi.fn(),
@@ -61,6 +62,25 @@ describe('NIFTY workspace', () => {
     expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
     expect(screen.queryByText('26,250')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start entries' })).toBeDisabled()
+  })
+
+  it('offers Auto mode beside the strategy buttons on the overview only', async () => {
+    api.read.mockImplementation(async (resource: string) =>
+      resource === 'auto-mode'
+        ? { enabled: false, revision: 1, status: { code: 'OFF', reason: null, at: null } }
+        : resource === 'status'
+          ? { mode: 'PAPER_ONLY', state: 'PAUSED', revision: 1, readiness: [] }
+          : resource === 'signals'
+            ? []
+            : {}
+    )
+    const overview = renderPage()
+    expect(await screen.findByRole('switch', { name: 'Auto mode' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pause entries' })).toBeEnabled()
+    overview.unmount()
+    renderPage('positions')
+    expect(await screen.findByRole('button', { name: 'Pause entries' })).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Auto mode' })).not.toBeInTheDocument()
   })
 
   it('requires confirmation before submitting the persistent kill action', async () => {
