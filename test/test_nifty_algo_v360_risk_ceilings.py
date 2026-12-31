@@ -1,7 +1,8 @@
 """Strategy 3.6.0 may plan a loss up to 900 and set a monthly limit up to 10000.
 
 Only the two ceilings differ: the defaults, the older versions and every stored
-record stay as they were. Nothing here contacts a broker.
+record stay as they were. The 3.7.0 ceiling is in test_nifty_algo_v370_release.
+Nothing here contacts a broker.
 """
 
 import json
@@ -75,12 +76,13 @@ def refused_fields(**values):
 
 @pytest.mark.parametrize(("field", "ceiling", "default"), CEILINGS)
 def test_3_6_0_accepts_its_ceiling_and_nothing_above(field, ceiling, default):
-    assert getattr(StrategyConfig(), field) == D(default)
+    held = {"strategy_version": "3.6.0"}
+    assert getattr(StrategyConfig(**held), field) == D(default)
     for allowed in ("0", default, ceiling):
-        config = active_configuration(StrategyConfig(**{field: D(allowed)}))
+        config = StrategyConfig(**held, **{field: D(allowed)})
         assert getattr(config, field) == D(allowed)
-    assert refused_fields(**{field: D(ceiling) + D("0.01")}) == [(field,)]
-    assert refused_fields(**{field: D("-0.01")}) == [(field,)]
+    assert refused_fields(**held, **{field: D(ceiling) + D("0.01")}) == [(field,)]
+    assert refused_fields(**held, **{field: D("-0.01")}) == [(field,)]
 
 
 @pytest.mark.parametrize(("field", "_ceiling", "older"), CEILINGS)
@@ -120,7 +122,7 @@ def test_raised_limits_survive_saving_and_reloading(store):
     assert active_configuration(json.loads(json.dumps(row["configuration"]))) == config
 
 
-def test_opening_the_store_leaves_a_saved_3_6_0_record_alone(store):
+def test_opening_the_store_leaves_a_saved_current_record_alone(store):
     before = store.read(USER)
     store.ensure_user(USER)
     assert store.read(USER) == before
@@ -136,13 +138,13 @@ def test_migration_caps_older_records_at_the_old_ceilings(version):
     above = migrate_configuration(
         record | {"max_planned_loss": "900", "monthly_loss_limit": "10000"}
     )
-    assert above.strategy_version == "3.6.0"
+    assert above.strategy_version == "3.7.0"
     assert (above.max_planned_loss, above.monthly_loss_limit) == (D("400"), D("2000"))
     below = migrate_configuration(record | {"max_planned_loss": "300", "monthly_loss_limit": "0"})
     assert (below.max_planned_loss, below.monthly_loss_limit) == (D("300"), D("0"))
 
 
-def test_a_raised_3_6_0_record_is_not_capped_again():
+def test_a_raised_current_record_is_not_capped_again():
     config = StrategyConfig(max_planned_loss=D("900"), monthly_loss_limit=D("10000"))
     assert migrate_configuration(config.model_dump(mode="json")) == config
 

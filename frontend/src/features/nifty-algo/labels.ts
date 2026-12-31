@@ -181,6 +181,12 @@ const LABELS: Record<string, string> = {
     'Your broker could not quote some option contracts, so the reading was not used. It is tried again automatically.',
   PCR_CALL_TOTAL_ZERO:
     'Your broker reported no call contracts to compare, so the reading was not used. It is tried again automatically.',
+  PCR_INDEX_PRICE_UNAVAILABLE:
+    'Your broker did not return the NIFTY index price, so the strikes could not be chosen. The reading is tried again automatically.',
+  PCR_ATM_UNAVAILABLE:
+    'No listed strike could be confirmed as the nearest one to the NIFTY index price, so the reading was not used. It is tried again automatically.',
+  PCR_NEAR_STRIKE_MISSING:
+    'A call or put needed around the NIFTY index price is not in the contract list, so the reading was not used. It is tried again automatically. If this continues, count fewer strikes in the Settings section.',
   PCR_EXPIRY_UNAVAILABLE:
     'No option contracts are listed for the chosen expiry. Check the PCR expiry in the Settings section.',
   MARKET_DATA_AUTH_UNAVAILABLE:

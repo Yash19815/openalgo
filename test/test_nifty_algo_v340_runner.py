@@ -261,17 +261,19 @@ def test_the_page_reads_the_pcr_state(store, client, monkeypatch):
         "taken_at": ist(10, 30, 4).isoformat(),
         "next_reading_at": "2026-11-19T10:40:00+05:30",
         "reason": None,
+        "strikes": 9,
+        "chain_value": 1.5,
     }
 
 
 # Recording, replay and research ----------------------------------------------
 
 
-def scheduled(value, slot, completed):
+def scheduled(value, slot, completed, strikes="ATM_AND_4_STRIKES_EACH_SIDE"):
     return ScheduledPCR(
         value=value,
         kind="OI",
-        scope="S",
+        scope=f"S:{strikes}",
         source_time=completed,
         slot=slot,
         coverage=1,
@@ -353,7 +355,7 @@ def test_a_study_uses_a_reading_only_after_it_was_available(monkeypatch, version
     config = StrategyConfig(strategy_version=version)
     entries, _ = signal_bars(1)
     minutes = [bar for bar in entries if bar.start >= ist(9, 15)]
-    pcr = scheduled(1.2, ist(9, 30), ist(9, 51))
+    pcr = scheduled(1.2, ist(9, 30), ist(9, 51), "ALL_LISTED_STRIKES")
     monkeypatch.setattr(
         research, "aggregate", lambda bars, size, end, session_open: minutes if size == 5 else []
     )

@@ -29,11 +29,18 @@ export function PcrPanel() {
           <Stats
             items={[
               {
-                label: 'Current reading',
+                label: query.data.strikes
+                  ? `Current reading, ${query.data.strikes} strikes`
+                  : 'Current reading',
                 value: ratio(query.data.value),
                 detail: query.data.taken_at
                   ? `Taken ${istTime(query.data.taken_at)}`
                   : 'No reading yet today',
+              },
+              {
+                label: 'Whole option chain',
+                value: ratio(query.data.chain_value),
+                detail: 'For information only. Entries do not use it.',
               },
               {
                 label: 'Next reading',

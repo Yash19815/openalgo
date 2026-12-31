@@ -6,13 +6,17 @@ import { KeySettings } from './KeySettings'
 
 const value = {
   confidence_method: 'five-indicator-v2-pinned',
-  strategy_version: '3.6.0',
+  strategy_version: '3.7.0',
+  pcr_strike_window: 4,
   atr_period: 20,
   atr_multiplier: 2,
   selection: 'ATM',
   monthly_loss_limit: '2000',
   monthly_profit_target: null,
 }
+
+/** What a record before 3.7.0 holds: no strike setting. */
+const { pcr_strike_window: _, ...older } = value
 
 const confirmations = {
   macd_zero_required: true,
@@ -43,7 +47,7 @@ describe('SuperTrend structured settings', () => {
   it('requires an explicit upgrade action for legacy 10/3 and only changes the draft', () => {
     const onChange = vi.fn()
     const legacy = {
-      ...value,
+      ...older,
       strategy_version: '3.2.0',
       confidence_method: 'five-indicator-v1',
       atr_period: 10,
@@ -58,8 +62,8 @@ describe('SuperTrend structured settings', () => {
 
   it('switches on the newer entry rules and keeps every other 3.3.0 setting', () => {
     const onChange = vi.fn()
-    const saved = {
-      ...value,
+    const saved: DataRecord = {
+      ...older,
       strategy_version: '3.3.0',
       atr_period: 10,
       atr_multiplier: 3,
@@ -68,10 +72,11 @@ describe('SuperTrend structured settings', () => {
       previous_candle_break: false,
     }
     render(<KeySettings value={saved} onChange={onChange} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Review 3.6.0 entry rules' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.7.0 entry rules' }))
     expect(onChange).toHaveBeenCalledWith({
       ...saved,
-      strategy_version: '3.6.0',
+      strategy_version: '3.7.0',
+      pcr_strike_window: 4,
       ...confirmations,
     })
   })
@@ -83,20 +88,21 @@ describe('SuperTrend structured settings', () => {
     ['3.5.0', 0, 0],
     ['3.5.0', 1, 1],
     ['3.5.0', 2, null],
-  ])('moves %s with a MACD window of %i to 3.6.0 with %s and keeps every other setting', (version, saved, expected) => {
+  ])('moves %s with a MACD window of %i to 3.7.0 with %s and keeps every other setting', (version, saved, expected) => {
     const onChange = vi.fn()
     const stored = {
-      ...value,
+      ...older,
       strategy_version: version,
       crossover_freshness: saved,
       macd_zero_required: false,
       volume_confirmation: false,
     }
     render(<KeySettings value={stored} onChange={onChange} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Review 3.6.0 update' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.7.0 update' }))
     expect(onChange).toHaveBeenCalledWith({
       ...stored,
-      strategy_version: '3.6.0',
+      strategy_version: '3.7.0',
+      pcr_strike_window: 4,
       crossover_freshness: expected,
     })
   })
@@ -108,12 +114,69 @@ describe('SuperTrend structured settings', () => {
     ['3.1.0', 3, null],
   ])('gives %s with a MACD window of %i the window the server would: %s', (version, saved, expected) => {
     const onChange = vi.fn()
-    const stored = { ...value, strategy_version: version, crossover_freshness: saved }
+    const stored = { ...older, strategy_version: version, crossover_freshness: saved }
     render(<KeySettings value={stored} onChange={onChange} />)
     fireEvent.click(screen.getByRole('button', { name: /^Review/ }))
     expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ strategy_version: '3.6.0', crossover_freshness: expected })
+      expect.objectContaining({
+        strategy_version: '3.7.0',
+        crossover_freshness: expected,
+        pcr_strike_window: 4,
+      })
     )
+  })
+
+  it.each([
+    [null],
+    [0],
+    [2],
+    [5],
+  ])('moves 3.6.0 with a MACD limit of %s to 3.7.0 and only adds the strike setting', (limit) => {
+    const onChange = vi.fn()
+    const stored = {
+      ...older,
+      strategy_version: '3.6.0',
+      crossover_freshness: limit,
+      macd_zero_required: false,
+      max_planned_loss: '900',
+      monthly_loss_limit: '10000',
+      max_lots: 2,
+    }
+    render(<KeySettings value={stored} onChange={onChange} />)
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Review 3.7.0 update' }))
+    expect(onChange).toHaveBeenCalledWith({
+      ...stored,
+      strategy_version: '3.7.0',
+      pcr_strike_window: 4,
+    })
+  })
+
+  const strikes = 'Strikes counted on each side of the ATM strike'
+
+  it.each([
+    [2, false],
+    [4, false],
+    [20, false],
+    [1, true],
+    [21, true],
+    [4.5, true],
+  ])('checks %s strikes on each side against 2 to 20', (window, invalid) => {
+    render(<KeySettings value={{ ...value, pcr_strike_window: window }} onChange={vi.fn()} />)
+    expect(screen.getByLabelText(strikes).getAttribute('aria-invalid') === 'true').toBe(invalid)
+    if (invalid)
+      expect(screen.getByText(`${strikes}: Enter a whole number from 2 to 20.`)).toBeInTheDocument()
+  })
+
+  it('writes the strike setting as a number and hides it for an older version', () => {
+    const onChange = vi.fn()
+    const { rerender } = render(<KeySettings value={value} onChange={onChange} />)
+    expect(screen.getByLabelText(strikes)).toHaveValue(4)
+    expect(screen.getByText(/4 on each side makes 9 strikes/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(strikes), { target: { value: '5' } })
+    expect(onChange).toHaveBeenLastCalledWith({ ...value, pcr_strike_window: 5 })
+    rerender(<KeySettings value={{ ...older, strategy_version: '3.6.0' }} onChange={onChange} />)
+    expect(screen.queryByLabelText(strikes)).not.toBeInTheDocument()
   })
 
   const crossover = () => screen.getByLabelText('Oldest MACD crossover (candles)')
@@ -191,6 +254,8 @@ describe('loss limit maximums', () => {
   const limits = { ...value, max_planned_loss: '400' }
 
   it.each([
+    ['3.7.0', plannedLoss, 'max_planned_loss', '1150', '1150.01'],
+    ['3.7.0', monthlyLoss, 'monthly_loss_limit', '10000', '10000.01'],
     ['3.6.0', plannedLoss, 'max_planned_loss', '900', '900.01'],
     ['3.6.0', monthlyLoss, 'monthly_loss_limit', '10000', '10000.01'],
     ['3.5.0', plannedLoss, 'max_planned_loss', '400', '401'],
@@ -208,6 +273,8 @@ describe('loss limit maximums', () => {
 
   it('says that a planned loss above 400 is for paper trading only', () => {
     const { rerender } = render(<KeySettings value={limits} onChange={vi.fn()} />)
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    rerender(<KeySettings value={{ ...limits, strategy_version: '3.6.0' }} onChange={vi.fn()} />)
     expect(screen.getByText(hint)).toBeInTheDocument()
     rerender(<KeySettings value={{ ...limits, strategy_version: '3.5.0' }} onChange={vi.fn()} />)
     expect(screen.queryByText(hint)).not.toBeInTheDocument()

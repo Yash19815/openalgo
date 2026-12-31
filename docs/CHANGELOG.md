@@ -8,6 +8,30 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: strategy 3.7.0
+
+- **The put-call ratio now counts only the strikes near the money.** The entry rule
+  uses the ATM strike and 4 strikes on each side, 9 in all, instead of every listed
+  strike. On 31 December the whole chain gave 0.66 at 13:00, while the strikes near
+  the money gave 1.21 to 1.35 at 14:01. The levels are unchanged: below 1 blocks
+  calls, 1.5 and above blocks puts. Expect other signals than before.
+- **You can choose the number of strikes.** "Strikes counted on each side of the ATM
+  strike" in Settings takes 2 to 20. The page says how many strikes a reading covers
+  and also shows the whole-chain ratio, for information only.
+- **The planned loss per trade can be set up to 1,150 rupees** (was 900). The default
+  stays 400. At 1,150 one lot of 65 fits up to an option price of about 204.30, against
+  157.40 at 900. The monthly limit still stops at 10,000.
+- **Neither change has been shown to be profitable.** Still paper only. A higher limit
+  also lets a strong signal buy more lots of a cheaper option, and a real fill can lose
+  more than planned.
+- **A reading now needs the NIFTY index price and every near strike.** If one is
+  missing, the reading fails with a reason and is tried again. New entries wait
+  meanwhile, once the previous reading has run out. This has not been tried against a
+  real broker session.
+- **On upgrade**, a saved 3.6.0 configuration keeps every setting and gains the 4
+  strikes, once no position is open and no order is pending. Entries stay paused until
+  you start them again. Details: [NIFTY changelog](nifty-algo/CHANGELOG.md).
+
 ### NIFTY algo: higher loss limits for paper trading
 
 - **You can now allow a larger loss in strategy 3.6.0.** The largest planned loss per

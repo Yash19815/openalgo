@@ -24,7 +24,7 @@ verified from the footage, and the open verification work below still applies.
 
 | Rule | 3.4.0 | Taken from the secondary summary | Owner's implementation choice |
 | --- | --- | --- | --- |
-| R-PCR | Below 1.0 blocks CE, 1.0 to below 1.5 is neutral, 1.5 and above blocks PE | The levels 1.0 and 1.5 | Reading them as option-buying permissions, the neutral band, OI by default, one expiry and hourly readings |
+| R-PCR | Below 1.0 blocks CE, 1.0 to below 1.5 is neutral, 1.5 and above blocks PE | The levels 1.0 and 1.5 | Reading them as option-buying permissions, the neutral band, OI by default, one expiry, scheduled readings and, from 3.7.0, only the strikes near the money |
 | R-MACD | Line above zero for CE, below zero for PE, by default | The zero line | The three-candle crossover window |
 | R-CANDLE | Close beyond the previous candle's high or low, by default | Candle confirmation | The exact comparison |
 | R-VOLUME | Latest closed 5-minute futures candle above the average of the 20 before it | Volume confirmation | The instrument, the average and its length |

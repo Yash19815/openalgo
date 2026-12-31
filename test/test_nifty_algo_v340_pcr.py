@@ -1,6 +1,8 @@
 """Scheduled PCR readings: slots, retries, validity and rejection. Fake quotes only.
 
 The hourly timing cases are pinned to 3.4.0; 3.5.0 timing is in test_nifty_algo_v350_pcr.
+The contents of a whole-chain reading are pinned to 3.6.0; the strikes near the money
+that 3.7.0 counts are in test_nifty_algo_v370_pcr_window.
 """
 
 import threading
@@ -20,7 +22,10 @@ from test.test_nifty_algo_pipeline import master_rows
 CONFIG = StrategyConfig()
 # Stored 3.4.0 records keep their hourly slots and 15-minute grace.
 HOURLY = StrategyConfig(strategy_version="3.4.0")
+# Stored 3.6.0 records count every listed strike.
+WHOLE = StrategyConfig(strategy_version="3.6.0")
 FULL = {("CE", 25000): 100, ("PE", 25000): 200, ("CE", 25100): 300, ("PE", 25100): 400}
+OTHER = {"CE": 2, "PE": 3}  # Any other strike: every ratio of the fixture stays 1.5.
 
 
 def ist(hour, minute=0, second=0, *, day=19):
@@ -35,8 +40,8 @@ class Clock:
         return self.at
 
 
-def rows():
-    """Two listed strikes of the nearest expiry, today's expiry and a later one."""
+def rows(strikes=range(24800, 25201, 50)):
+    """Listed strikes of the nearest expiry, today's expiry and a later one."""
     template = next(row for row in master_rows() if row["symbol"] == "OFFLINE_CE")
     result = [row for row in master_rows() if row["symbol"] in ("OFFLINE_FUTURE", "NIFTY")]
     for label, expiry in (
@@ -44,7 +49,7 @@ def rows():
         ("TODAY", "19-NOV-26"),
         ("LATER", "01-DEC-26"),
     ):
-        for strike in (25000, 25100):
+        for strike in strikes:
             for side in ("CE", "PE"):
                 symbol = f"{label}{strike}{side}"
                 result.append(
@@ -60,7 +65,7 @@ class Quotes:
     def __init__(self, clock, *, seconds=4):
         self.clock, self.seconds = clock, seconds
         self.calls, self.started = [], []
-        self.failing = False
+        self.failing, self.index = False, 25000
         self.edit = lambda results: results
 
     def __call__(self, symbols, api_key):
@@ -70,16 +75,25 @@ class Quotes:
         if self.failing:
             return False, {"status": "error", "message": "synthetic"}, 500
         results = [
-            {
+            {**item, "data": {"ltp": self.index}}
+            if item["exchange"] == "NSE_INDEX"
+            else {
                 **item,
                 "data": {
-                    "oi": FULL[(item["symbol"][-2:], int(item["symbol"][-7:-2]))],
+                    "oi": self.oi(item["symbol"][-2:], int(item["symbol"][-7:-2])),
                     "volume": 7 if item["symbol"].endswith("CE") else 14,
                 },
             }
             for item in symbols
         ]
         return True, {"status": "success", "results": self.edit(results)}, 200
+
+    def oi(self, side, strike):
+        return FULL.get((side, strike), OTHER[side])
+
+
+def two_strikes():
+    return rows((25000, 25100))
 
 
 @pytest.fixture
@@ -326,12 +340,12 @@ def test_a_reading_never_crosses_a_trading_day(store):
 def test_the_reading_records_its_complete_scope_and_times(store, monkeypatch):
     lines = []
     monkeypatch.setattr(pcr_schedule.logger, "info", lambda text, *args: lines.append(text % args))
-    schedule, _, quotes = build(store, ist(10, 30, 2))
+    schedule, _, quotes = build(store, ist(10, 30, 2), rows=two_strikes)
     quotes.edit = lambda results: [
         row | {"data": row["data"] | {"oi": 0}} if row["symbol"] == "NEAR25000CE" else row
         for row in results
     ]
-    schedule.refresh(CONFIG)
+    schedule.refresh(WHOLE)
     symbols, key = quotes.calls[0]
     assert key == "key"
     assert sorted(symbols, key=lambda row: row["symbol"]) == [
@@ -355,7 +369,7 @@ def test_the_reading_records_its_complete_scope_and_times(store, monkeypatch):
         "put_total": 600,
     }
     assert len(lines) == 1 and "zero_oi=1" in lines[0] and "contracts=4" in lines[0]
-    result = read(store, USER, CONFIG, ist(10, 31))
+    result = read(store, USER, WHOLE, ist(10, 31))
     assert result["pcr"].source_time == ist(10, 30, 6) and result["reason"] is None
     assert result["timestamp_policy"] == "REST_FETCH_COMPLETION_V1"
 
@@ -373,10 +387,10 @@ def test_volume_pcr_uses_traded_volume(store):
 def test_an_unpaired_strike_counts_in_the_totals(store, monkeypatch, missing, value):
     lines = []
     monkeypatch.setattr(pcr_schedule.logger, "info", lambda text, *args: lines.append(text % args))
-    listed = [row for row in rows() if row["symbol"] != missing]
+    listed = [row for row in two_strikes() if row["symbol"] != missing]
     schedule, clock, _ = build(store, ist(10, 30), rows=lambda: listed)
-    assert schedule.refresh(CONFIG)["contracts"] == 3
-    assert value_at(store, clock.at) == value and failures(store) == []
+    assert schedule.refresh(WHOLE)["contracts"] == 3
+    assert value_at(store, clock.at, WHOLE) == value and failures(store) == []
     assert len(lines) == 1 and "unpaired_strikes=1 " in lines[0]
 
 
@@ -412,11 +426,11 @@ def no_calls(results):
     ),
 )
 def test_an_incomplete_reply_is_rejected_and_never_filled_in(store, edit, reason):
-    schedule, clock, quotes = build(store, ist(10, 30))
+    schedule, clock, quotes = build(store, ist(10, 30), rows=two_strikes)
     quotes.edit = edit
-    assert schedule.refresh(CONFIG) is None
+    assert schedule.refresh(WHOLE) is None
     assert readings(store) == [] and failures(store) == [reason]
-    result = read(store, USER, CONFIG, clock.at)
+    result = read(store, USER, WHOLE, clock.at)
     assert result["pcr"] is None and result["reason"] == reason
 
 
@@ -434,7 +448,7 @@ def test_an_incomplete_reply_is_rejected_and_never_filled_in(store, edit, reason
 )
 def test_an_unverified_contract_list_is_never_read(store, changes, reason):
     schedule, _, _ = build(store, ist(10, 30), **changes)
-    assert schedule.refresh(CONFIG) is None
+    assert schedule.refresh(WHOLE) is None
     assert readings(store) == [] and failures(store) == [reason]
 
 
@@ -465,6 +479,8 @@ def test_status_shows_the_value_its_time_and_the_next_reading(store):
         "taken_at": ist(10, 30, 4).isoformat(),
         "next_reading_at": "2026-11-19T10:50:00+05:30",
         "reason": None,
+        "strikes": 9,
+        "chain_value": 1.5,
     }
 
 
@@ -488,6 +504,8 @@ def test_status_explains_an_unavailable_reading(store, at, monitoring, reason, f
         "taken_at": None,
         "next_reading_at": following,
         "reason": reason,
+        "strikes": 9,
+        "chain_value": None,
     }
 
 

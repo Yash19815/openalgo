@@ -1,5 +1,58 @@
 # NIFTY ALGO changelog
 
+## 0.11.0 — 2026-12-31 (unreleased)
+
+Strategy 3.7.0. The put-call ratio counts the strikes near the money, and the planned
+loss may be set higher. Both are paper-trading hypotheses. Neither has been shown to be
+profitable.
+
+### Changed
+
+- The put-call ratio of the entry rule counts the ATM strike and `pcr_strike_window`
+  strikes on each side of it, on the same expiry as before. The setting is a whole
+  number from 2 to 20. The default of 4 makes 9 strikes.
+- Reason: far strikes can outweigh the ones traded. On 31 December 2026 the whole chain
+  gave 0.66 at 13:00. At 14:01, 2 strikes each side gave 1.35 and 5 gave 1.21. That is
+  one day and two different times, not evidence that the new ratio predicts better.
+- The NIFTY index quote is requested in the same call as the option chain, and ATM
+  follows the existing `atm_reference` rule. The strikes stay fixed for that reading
+  and are chosen again at the next one.
+- Every strike in the window needs a CE and a PE with a valid quote. A reading fails,
+  and is retried as before, with one of these reasons: `PCR_INDEX_PRICE_UNAVAILABLE`,
+  `PCR_ATM_UNAVAILABLE`, `PCR_NEAR_STRIKE_MISSING`, `PCR_CONTRACT_MISSING`,
+  `PCR_CONTRACT_ERROR` or `PCR_CALL_TOTAL_ZERO`. It never falls back to the whole chain
+  or to fewer strikes.
+- The strikes are consecutive 50-point steps. A gap in the list near the money fails
+  the reading; it is not bridged with a strike farther out.
+- The whole chain is still fetched. Each reading stores both ratios, both sets of call
+  and put totals, the index price, the ATM strike and the strikes used. The whole-chain
+  ratio is information only, and is stored as unavailable when a far quote failed.
+- The page says how many strikes a reading covers and shows both ratios.
+- The strength score keeps its formula and uses the ratio of the entry rule.
+- `max_planned_loss` may be set from 0 to 1150 (was 900). The default stays 400 and
+  `monthly_loss_limit` stays at most 10000. With the 8% stop, one lot of 65 fits up to
+  an ask of about 204.30 at 1150, against 157.40 at 900.
+- The PCR levels, the 10-minute schedule, every other entry rule, exits, lot rules, the
+  daily loss lock, one trade a day and sandbox-only execution are unchanged.
+
+### Upgrade
+
+- A saved 3.6.0 configuration moves to 3.7.0 once no position is open and no order is
+  pending. It keeps every value, including raised loss limits and the MACD limit, and
+  gains `pcr_strike_window` 4. Entries are paused until you start them again. Older
+  versions migrate as before, with the same addition. There is no database migration.
+- 3.6.0 keeps its ceilings of 900 and 10000, and 3.1.0 to 3.5.0 keep 400 and 2000.
+  Stored records of older versions keep the whole-chain ratio, their identity and
+  their decisions, and do not gain the new setting.
+- A reading is used only by the version and window it was taken for. After the upgrade,
+  or after changing the window, a new reading is taken before an entry can be allowed.
+- Recordings made for 3.6.0 cannot supply the put-call ratio of a 3.7.0 study.
+
+### Not verified
+
+- No reading has been taken from a real broker session with the index quote in the same
+  request. The broker's reply states no time for the index price or the open interest.
+
 ## 0.10.0 — 2026-12-30 (unreleased)
 
 Strategy 3.6.0. The age limit of the MACD crossover changes, and two loss limits may be

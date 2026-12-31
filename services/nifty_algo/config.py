@@ -16,7 +16,7 @@ from pydantic import (
 
 from .models import Model
 
-CURRENT_STRATEGY_VERSION = "3.6.0"
+CURRENT_STRATEGY_VERSION = "3.7.0"
 # Strategy versions whose stored records (held protection, pending orders,
 # research manifests, replay baselines) still load and replay with their own
 # rules. None of them may evaluate a new entry: see active_configuration.
@@ -31,17 +31,25 @@ VOLUME_FIELDS = {"volume_confirmation": False, "volume_lookback": 20}
 # any version listed here that omits the setting means 2; 3.1.0 could store more.
 THREE_CANDLE_CROSSOVER_AGE = 2
 THREE_CANDLE_VERSIONS = (*LEGACY_STRATEGY_VERSIONS, "3.4.0", "3.5.0")
+# Versions whose put-call ratio counts every listed strike. Their records never
+# carry pcr_strike_window; None stands for the whole chain (owner request, 2026-12-31).
+WHOLE_CHAIN_VERSIONS = (*THREE_CANDLE_VERSIONS, "3.6.0")
 # Ceilings before 3.6.0, which raised them for paper trading (owner request,
 # 2026-12-30). A record of any older version keeps them, and so does its migration.
 OLDER_RISK_CEILINGS = {
     "max_planned_loss": Decimal("400"),
     "monthly_loss_limit": Decimal("2000"),
 }
+# Each later version by name, so a new current version never lowers a stored one.
+RISK_CEILINGS = {
+    "3.6.0": {"max_planned_loss": Decimal("900"), "monthly_loss_limit": Decimal("10000")},
+    "3.7.0": {"max_planned_loss": Decimal("1150"), "monthly_loss_limit": Decimal("10000")},
+}
 
 
 class StrategyConfig(Model):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
-    strategy_version: Literal["3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0", "3.6.0"] = (
+    strategy_version: Literal["3.1.0", "3.2.0", "3.3.0", "3.4.0", "3.5.0", "3.6.0", "3.7.0"] = (
         CURRENT_STRATEGY_VERSION
     )
     confidence_method: Literal["five-indicator-v1", "five-indicator-v2-pinned"] = (
@@ -69,6 +77,9 @@ class StrategyConfig(Model):
     pcr_expiry: date | None = None
     pcr_bull: float = Field(default=1.5, gt=0, le=10)
     pcr_bear: float = Field(default=1, gt=0, le=10)
+    # Listed strikes counted on each side of the ATM strike. None is the whole
+    # chain, for older versions only: see the validator below.
+    pcr_strike_window: int | None = Field(default=4, ge=2, le=20)
     pcr_max_age: int = Field(default=90, ge=1, le=600)
     pcr_max_skew_seconds: int = Field(default=5, ge=0, le=90)
     entry_timeframe: Literal[5] = 5
@@ -101,7 +112,7 @@ class StrategyConfig(Model):
         Decimal("40"),
         Decimal("70"),
     )
-    max_planned_loss: Decimal = Field(default=Decimal("400"), ge=0, le=Decimal("900"))
+    max_planned_loss: Decimal = Field(default=Decimal("400"), ge=0, le=Decimal("1150"))
     min_projected_net_reward: Decimal = Field(default=Decimal("350"), ge=Decimal("350"))
     planned_loss_buffer: Decimal = Field(default=Decimal("10"), ge=0)
     profit_lock_activation_net: Decimal = Field(
@@ -150,6 +161,8 @@ class StrategyConfig(Model):
         # merely because they are deserialized by a newer application.
         if isinstance(values, dict) and values.get("strategy_version") in THREE_CANDLE_VERSIONS:
             values = {"crossover_freshness": THREE_CANDLE_CROSSOVER_AGE, **values}
+        if isinstance(values, dict) and values.get("strategy_version") in WHOLE_CHAIN_VERSIONS:
+            values = {"pcr_strike_window": None, **values}
         if isinstance(values, dict) and values.get("strategy_version") in LEGACY_STRATEGY_VERSIONS:
             values = dict(values)
             values.setdefault("macd_zero_required", False)
@@ -187,11 +200,19 @@ class StrategyConfig(Model):
             raise ValueError("MACD crossover must lie in the latest three completed entry candles")
         return value
 
+    @field_validator("pcr_strike_window")
+    @classmethod
+    def valid_pcr_strike_window(cls, value, info):
+        if (value is None) != (info.data.get("strategy_version") in WHOLE_CHAIN_VERSIONS):
+            raise ValueError("Only versions before 3.7.0 count the whole option chain")
+        return value
+
     @field_validator(*OLDER_RISK_CEILINGS)
     @classmethod
-    def older_risk_ceiling(cls, value, info):
-        ceiling = OLDER_RISK_CEILINGS[info.field_name]
-        if info.data.get("strategy_version") != CURRENT_STRATEGY_VERSION and value > ceiling:
+    def risk_ceiling(cls, value, info):
+        version = info.data.get("strategy_version")
+        ceiling = RISK_CEILINGS.get(version, OLDER_RISK_CEILINGS)[info.field_name]
+        if value > ceiling:
             raise ValueError(f"This strategy version allows at most {ceiling}")
         return value
 
@@ -245,6 +266,8 @@ class StrategyConfig(Model):
         if self.strategy_version in LEGACY_STRATEGY_VERSIONS:
             for name in VOLUME_FIELDS:
                 values.pop(name, None)
+        if self.strategy_version in WHOLE_CHAIN_VERSIONS:
+            values.pop("pcr_strike_window", None)
         return values
 
     @property
@@ -323,7 +346,7 @@ def active_configuration(values):
 
 
 def _drop_macd_age_limit(values):
-    """3.6.0 has no maximum crossover age; a stricter saved 0 or 1 is kept."""
+    """3.6.0 and later have no maximum crossover age; a stricter saved 0 or 1 is kept."""
     freshness = values.get("crossover_freshness", THREE_CANDLE_CROSSOVER_AGE)
     if freshness is None:
         raise ValueError("Invalid legacy MACD window")
@@ -332,10 +355,10 @@ def _drop_macd_age_limit(values):
     return values
 
 
-def _cap_older_risk_limits(values):
-    """An older record never brings a limit above its own ceiling into 3.6.0."""
+def _cap_older_risk_limits(values, version):
+    """An older record never brings a limit above its own ceiling into this version."""
     capped = dict(values)
-    for name, ceiling in OLDER_RISK_CEILINGS.items():
+    for name, ceiling in RISK_CEILINGS.get(version, OLDER_RISK_CEILINGS).items():
         try:
             if name in values and Decimal(str(values[name])) > ceiling:
                 capped[name] = str(ceiling)
@@ -352,15 +375,15 @@ def migrate_configuration(
         raise ValueError("Unsupported migration target")
     version = values.get("strategy_version", "1.0.0")
     if version != CURRENT_STRATEGY_VERSION:
-        values = _cap_older_risk_limits(values)
-    if version in ("3.4.0", "3.5.0"):
-        # 3.5.0 changed only when the PCR is read and 3.6.0 only the MACD age limit,
-        # so every other setting is kept.
+        values = _cap_older_risk_limits(values, version)
+    if version in ("3.4.0", "3.5.0", "3.6.0"):
+        # 3.5.0 changed only when the PCR is read, 3.6.0 only the MACD age limit and
+        # 3.7.0 only the strikes of the PCR, so every other setting is kept. A limit
+        # saved in 3.6.0 is the trader's own.
         if target_version != CURRENT_STRATEGY_VERSION:
             raise ValueError("Unsupported migration target")
-        return active_configuration(
-            {**_drop_macd_age_limit(values), "strategy_version": CURRENT_STRATEGY_VERSION}
-        )
+        kept = values if version == "3.6.0" else _drop_macd_age_limit(values)
+        return active_configuration({**kept, "strategy_version": CURRENT_STRATEGY_VERSION})
     if version not in ("1.0.0", "2.0.0", "3.0.0", *LEGACY_STRATEGY_VERSIONS):
         return active_configuration(values)
     if version == "3.3.0" and target_version != CURRENT_STRATEGY_VERSION:

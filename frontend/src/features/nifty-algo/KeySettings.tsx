@@ -105,6 +105,14 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
       },
       { key: 'pcr_expiry', label: 'Expiry', kind: 'date', optional: 'Nearest expiry when empty.' },
       {
+        key: 'pcr_strike_window',
+        label: 'Strikes counted on each side of the ATM strike',
+        kind: 'integer',
+        min: 2,
+        max: 20,
+        help: 'The ATM strike is counted too, so 4 on each side makes 9 strikes.',
+      },
+      {
         key: 'pcr_bull',
         label: 'Puts blocked at or above',
         kind: 'number',
@@ -171,7 +179,7 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
         label: 'Largest planned loss per trade (₹)',
         kind: 'decimal',
         min: 0,
-        max: 900,
+        max: 1150,
         help: 'Values above 400 are for paper trading only.',
       },
       {
@@ -306,10 +314,16 @@ const GROUPS: { title: string; description: string; settings: Setting[] }[] = [
   },
 ]
 
-/** Versions before 3.6.0 keep their own maximums. */
+const CURRENT_VERSION = '3.7.0'
+
+/** Older versions keep their own maximums. */
 const OLDER_LIMITS: Record<string, Partial<Setting>> = {
   max_planned_loss: { max: 400, help: undefined },
   monthly_loss_limit: { max: 2000 },
+}
+const VERSION_LIMITS: Record<string, Record<string, Partial<Setting>>> = {
+  '3.6.0': { max_planned_loss: { max: 900 } },
+  [CURRENT_VERSION]: {},
 }
 
 const WEIGHTS = ['Liquidity', 'Spread', 'Delta', 'Net reward-to-risk', 'Capital efficiency']
@@ -540,10 +554,12 @@ export function KeySettings({
   const total = weights.reduce<number>((sum, weight) => sum + Number(weight), 0)
   const thresholds = Array.isArray(value.lot_score_thresholds) ? value.lot_score_thresholds : []
   const has = (key: string) => value[key] !== undefined
+  const version = String(value.strategy_version)
+  const limits = VERSION_LIMITS[version] ?? OLDER_LIMITS
 
   return (
     <div className="space-y-6">
-      {value.strategy_version !== '3.6.0' && (
+      {version !== CURRENT_VERSION && (
         <Alert variant="warning">
           <AlertDescription className="space-y-3">
             <p>
@@ -558,16 +574,19 @@ export function KeySettings({
                 onChange({
                   ...value,
                   // 3.3.0 and later already use these inputs, so their own values are kept.
-                  ...(!['3.3.0', '3.4.0', '3.5.0'].includes(String(value.strategy_version)) && {
+                  ...(!['3.3.0', '3.4.0', '3.5.0', '3.6.0'].includes(version) && {
                     confidence_method: 'five-indicator-v2-pinned',
                     atr_period: 20,
                     atr_multiplier: 2,
                   }),
-                  strategy_version: '3.6.0',
-                  // The old maximum becomes no limit. A stricter 0 or 1 is kept.
-                  ...(Number(value.crossover_freshness ?? 2) >= 2 && { crossover_freshness: null }),
-                  // 3.4.0 and 3.5.0 already have these rules, so the trader's switches are kept.
-                  ...(!['3.4.0', '3.5.0'].includes(String(value.strategy_version)) && {
+                  strategy_version: CURRENT_VERSION,
+                  pcr_strike_window: 4,
+                  // The old maximum becomes no limit. A stricter 0 or 1 is kept, and so is
+                  // any limit saved in 3.6.0.
+                  ...(version !== '3.6.0' &&
+                    Number(value.crossover_freshness ?? 2) >= 2 && { crossover_freshness: null }),
+                  // 3.4.0 and later already have these rules, so the trader's switches are kept.
+                  ...(!['3.4.0', '3.5.0', '3.6.0'].includes(version) && {
                     macd_zero_required: true,
                     previous_candle_break: true,
                     volume_confirmation: true,
@@ -575,10 +594,10 @@ export function KeySettings({
                 })
               }
             >
-              {['3.4.0', '3.5.0'].includes(String(value.strategy_version))
-                ? 'Review 3.6.0 update'
-                : value.strategy_version === '3.3.0'
-                  ? 'Review 3.6.0 entry rules'
+              {['3.4.0', '3.5.0', '3.6.0'].includes(version)
+                ? `Review ${CURRENT_VERSION} update`
+                : version === '3.3.0'
+                  ? `Review ${CURRENT_VERSION} entry rules`
                   : 'Review approved 20/2 upgrade'}
             </Button>
           </AlertDescription>
@@ -616,11 +635,7 @@ export function KeySettings({
       {GROUPS.map((group) => {
         const settings = group.settings
           .filter(({ key }) => has(key))
-          .map((setting) =>
-            value.strategy_version === '3.6.0'
-              ? setting
-              : { ...setting, ...OLDER_LIMITS[setting.key] }
-          )
+          .map((setting) => ({ ...setting, ...limits[setting.key] }))
         const switches = settings.filter(({ kind }) => kind === 'switch')
         const inputs = settings.filter(({ kind }) => kind !== 'switch')
         if (!settings.length) return null

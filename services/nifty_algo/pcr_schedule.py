@@ -4,6 +4,11 @@ One reading of the complete option chain is fetched over REST for each slot:
 every 10 minutes from 09:30 to 14:40 IST. A stored 3.4.0 record keeps its own
 hourly slots at half past, so its decisions replay unchanged.
 
+From 3.7.0 the ratio counts only the ATM strike and ``pcr_strike_window`` strikes
+on each side of it. ATM comes from the index price in the same reply, so the
+strikes are fixed for one reading and chosen again at the next. The whole-chain
+ratio is stored beside it as information and decides nothing.
+
 A reading carries the time its fetch completed, which is when it became
 available here. It is never an exchange timestamp: the broker reply states none.
 """
@@ -18,8 +23,10 @@ from utils.logging import get_logger
 
 from .calendar import next_eligible_session, nifty_session
 from .config import CURRENT_STRATEGY_VERSION
+from .contract_resolver import NIFTY_SHORT_TERM_STRIKE_INTERVAL, atm_reference
 from .indicators import pcr as complete_pcr
 from .models import PCR, Quote
+from .native_data import _number
 from .safe_logging import log_failure
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -28,7 +35,17 @@ GRACE = timedelta(minutes=10)
 HOURLY_SLOT_TIMES = tuple(time(hour, 30) for hour in range(9, 15))  # 3.4.0
 HOURLY_GRACE = timedelta(minutes=15)
 QUICK_RETRIES = 3
+INDEX = ("NSE_INDEX", "NIFTY")
 READING, FAILURE = "pcr_reading", "pcr_reading_failed"
+# What a reading adds from 3.7.0. The chain values are None when a far quote failed.
+NEAR_THE_MONEY = (
+    "chain_value",
+    "chain_call_total",
+    "chain_put_total",
+    "index_price",
+    "atm_strike",
+    "strikes",
+)
 _FETCHES = KeyedLocks(name="nifty-pcr-fetch")
 logger = get_logger(__name__)
 
@@ -76,6 +93,13 @@ def valid_until(slot, config):
     return datetime.combine(slot.date(), slots[following], IST) + grace
 
 
+def _strikes_covered(config):
+    """The part of a reading's scope that names its strikes."""
+    if config.pcr_strike_window is None:
+        return "ALL_LISTED_STRIKES"
+    return f"ATM_AND_{config.pcr_strike_window}_STRIKES_EACH_SIDE"
+
+
 def usable(pcr, now, config):
     """Whether this reading may decide an entry assessed at ``now``."""
     return (
@@ -83,6 +107,7 @@ def usable(pcr, now, config):
         and pcr.kind == config.pcr_kind
         and pcr.coverage == 1
         and pcr.verified
+        and pcr.scope.endswith(f":{_strikes_covered(config)}")
         and pcr.slot.astimezone(IST).time() in _timetable(config)[0]
         and pcr.source_time <= now < valid_until(pcr.slot, config)
     )
@@ -100,11 +125,14 @@ def current_slot(now, config):
 
 def _scope(config):
     """The settings that decide which contracts and which total a reading covers."""
-    return {
+    scope = {
         "kind": config.pcr_kind,
         "pcr_expiry": config.pcr_expiry.isoformat() if config.pcr_expiry else None,
         "avoid_expiry_day": config.avoid_expiry_day,
     }
+    if config.pcr_strike_window is not None:
+        scope["pcr_strike_window"] = config.pcr_strike_window
+    return scope
 
 
 def _stored(store, user_id, kind, config):
@@ -113,6 +141,8 @@ def _stored(store, user_id, kind, config):
         row["payload"]
         for row in store.events(user_id, kind=kind, limit=20)
         if scope.items() <= row["payload"].items()
+        # A whole-chain scope is a subset of a windowed one, so absence must match too.
+        and row["payload"].get("pcr_strike_window") == config.pcr_strike_window
     ]
 
 
@@ -174,6 +204,7 @@ def read(store, user_id, config, now):
                         "put_total",
                     )
                 },
+                **{key: payload[key] for key in NEAR_THE_MONEY if key in payload},
             }
     return {
         "pcr": None,
@@ -206,6 +237,8 @@ def status(store, user_id, config, now, *, monitoring):
             "taken_at": None,
             "next_reading_at": None,
             "reason": "PCR_STRATEGY_UPDATE_PENDING",
+            "strikes": None,
+            "chain_value": None,
         }
     current = read(store, user_id, config, now)
     reason = current["reason"]
@@ -216,6 +249,8 @@ def status(store, user_id, config, now, *, monitoring):
         "taken_at": current.get("completed_at"),
         "next_reading_at": _next_slot(store, user_id, config, now),
         "reason": reason,
+        "strikes": 2 * config.pcr_strike_window + 1,
+        "chain_value": current.get("chain_value"),
     }
 
 
@@ -223,6 +258,70 @@ class ReadingRejected(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+def _rows_of(results, keys):
+    return [row for row in results if (row.get("exchange"), row.get("symbol")) in keys]
+
+
+def _near_the_money(contracts, results, window):
+    """The index price, ATM strike, strikes and contracts that one reading counts."""
+    rows = _rows_of(results, {INDEX})
+    data = rows[0].get("data") if len(rows) == 1 and not rows[0].get("error") else None
+    price = _number(data.get("ltp"), positive=True) if isinstance(data, dict) else None
+    if price is None:
+        raise ReadingRejected("PCR_INDEX_PRICE_UNAVAILABLE")
+    atm = atm_reference([item.strike for item in contracts], price)
+    if atm is None:
+        raise ReadingRejected("PCR_ATM_UNAVAILABLE")
+    # Every step of the exchange's grid, so a gap is refused and never bridged with
+    # a strike farther out. The same rule atm_reference applies next to the price.
+    step = NIFTY_SHORT_TERM_STRIKE_INTERVAL
+    strikes = [atm + step * offset for offset in range(-window, window + 1)]
+    near = [item for item in contracts if item.strike in strikes]
+    if {(item.strike, item.kind) for item in near} != {
+        (strike, side) for strike in strikes for side in ("CE", "PE")
+    }:
+        raise ReadingRejected("PCR_NEAR_STRIKE_MISSING")
+    return price, atm, strikes, near
+
+
+def _count(contracts, results, kind, scope, completed, *, require_pairs=False):
+    """The ratio, totals and zero-OI count of exactly these contracts, or a rejection."""
+    rows = {(row.get("exchange"), row.get("symbol")): row for row in results}
+    if len(results) != len(contracts) or set(rows) != {(i.exchange, i.symbol) for i in contracts}:
+        raise ReadingRejected("PCR_CONTRACT_MISSING")
+    field = "oi" if kind == "OI" else "volume"
+    quotes, totals, zero_oi = {}, {"CE": 0, "PE": 0}, 0
+    for item in contracts:
+        row = rows[(item.exchange, item.symbol)]
+        data = row.get("data")
+        if row.get("error") or not isinstance(data, dict) or data.get(field) is None:
+            raise ReadingRejected("PCR_CONTRACT_ERROR")
+        try:
+            quote = Quote(
+                token=item.token,
+                source_time=completed,
+                received_time=completed,
+                provider="OPENALGO_REST_QUOTES",
+                **{field: data[field]},
+            )
+        except ValueError:
+            raise ReadingRejected("PCR_CONTRACT_ERROR") from None
+        quotes[item.token] = quote
+        totals[item.kind] += getattr(quote, field)
+        # Some brokers report a missing open interest as 0, so it is counted.
+        zero_oi += not data.get("oi")
+    if totals["CE"] == 0:
+        raise ReadingRejected("PCR_CALL_TOTAL_ZERO")
+    # The websocket PCR's completeness rules, without its age limits. The whole chain
+    # is not paired: an expiry normally lists some strikes with only a CE or only a PE.
+    result = complete_pcr(
+        contracts, quotes, kind, scope, completed, verified=True, require_pairs=require_pairs
+    )
+    if result is None:
+        raise ReadingRejected("MASTER_UNIVERSE_INVALID")
+    return result.value, totals, zero_oi
 
 
 def _multiquotes(symbols, api_key):
@@ -287,7 +386,7 @@ class PcrSchedule:
             self.done = True
             logger.info(
                 "NIFTY PCR reading slot=%s expiry=%s contracts=%d unpaired_strikes=%d "
-                "zero_oi=%d calls=%d puts=%d",
+                "zero_oi=%d calls=%d puts=%d value=%.4f atm=%s chain_value=%s",
                 payload["slot"],
                 payload["expiry"],
                 payload["contracts"],
@@ -295,6 +394,9 @@ class PcrSchedule:
                 payload["zero_oi_contracts"],
                 payload["call_total"],
                 payload["put_total"],
+                payload["value"],
+                payload.get("atm_strike"),
+                payload.get("chain_value"),
             )
             return payload
 
@@ -326,64 +428,61 @@ class PcrSchedule:
             raise ReadingRejected("PCR_EXPIRY_UNAVAILABLE")
         if universe["broker"] != broker:
             raise ReadingRejected("INSTRUMENT_MASTER_BROKER_MISMATCH")
+        window = config.pcr_strike_window
+        wanted = [(i.exchange, i.symbol) for i in contracts]
         ok, response, _ = self.quotes(
-            symbols=[{"symbol": i.symbol, "exchange": i.exchange} for i in contracts], api_key=key
+            symbols=[
+                {"symbol": symbol, "exchange": exchange}
+                for exchange, symbol in ([] if window is None else [INDEX]) + wanted
+            ],
+            api_key=key,
         )
         completed = self.clock()
         if not ok or response.get("status") != "success":
             raise ReadingRejected("PCR_QUOTES_UNAVAILABLE")
-        rows = {(row["exchange"], row["symbol"]): row for row in response["results"]}
-        if len(response["results"]) != len(contracts) or set(rows) != {
-            (i.exchange, i.symbol) for i in contracts
-        }:
-            raise ReadingRejected("PCR_CONTRACT_MISSING")
-        field = "oi" if config.pcr_kind == "OI" else "volume"
-        quotes, totals, zero_oi = {}, {"CE": 0, "PE": 0}, 0
-        for item in contracts:
-            row = rows[(item.exchange, item.symbol)]
-            data = row.get("data")
-            if row.get("error") or not isinstance(data, dict) or data.get(field) is None:
-                raise ReadingRejected("PCR_CONTRACT_ERROR")
-            quotes[item.token] = quote = Quote(
-                token=item.token,
-                source_time=completed,
-                received_time=completed,
-                provider="OPENALGO_REST_QUOTES",
-                **{field: data[field]},
+        results, kind = response["results"], config.pcr_kind
+        scope = f"NIFTY:NFO:{universe['expiry']}:{_strikes_covered(config)}"
+        if window is None:
+            counted, extra = contracts, {}
+            value, totals, zero_oi = _count(contracts, results, kind, scope, completed)
+        else:
+            price, atm, strikes, counted = _near_the_money(contracts, results, window)
+            value, totals, zero_oi = _count(
+                counted,
+                _rows_of(results, {(i.exchange, i.symbol) for i in counted}),
+                kind,
+                scope,
+                completed,
+                require_pairs=True,
             )
-            totals[item.kind] += getattr(quote, field)
-            # Some brokers report a missing open interest as 0, so it is counted.
-            zero_oi += not data.get("oi")
-        if totals["CE"] == 0:
-            raise ReadingRejected("PCR_CALL_TOTAL_ZERO")
-        scope = f"NIFTY:NFO:{universe['expiry']}:ALL_LISTED_STRIKES"
-        # The websocket PCR's completeness rules, without its age limits or strike pairing:
-        # an expiry normally lists some strikes with only a CE or only a PE.
-        result = complete_pcr(
-            contracts,
-            quotes,
-            config.pcr_kind,
-            scope,
-            completed,
-            verified=True,
-            require_pairs=False,
-        )
-        if result is None:
-            raise ReadingRejected("MASTER_UNIVERSE_INVALID")
-        strikes = {
-            side: {item.strike for item in contracts if item.kind == side} for side in totals
-        }
+            try:
+                chain, chain_totals, _ = _count(
+                    contracts, _rows_of(results, set(wanted)), kind, scope, completed
+                )
+            except ReadingRejected:
+                # Information only: a failed far quote never blocks the reading.
+                chain, chain_totals = None, {"CE": None, "PE": None}
+            extra = {
+                "chain_value": chain,
+                "chain_call_total": chain_totals["CE"],
+                "chain_put_total": chain_totals["PE"],
+                "index_price": price,
+                "atm_strike": int(atm),
+                "strikes": [int(strike) for strike in strikes],
+            }
+        sides = {side: {item.strike for item in contracts if item.kind == side} for side in totals}
         payload = {
             **_scope(config),
-            "value": result.value,
+            "value": value,
             "slot": slot.isoformat(),
             "started_at": started.isoformat(),
             "completed_at": completed.isoformat(),
             "expiry": universe["expiry"].isoformat(),
             "scope": scope,
-            "contracts": len(contracts),
+            "contracts": len(counted),
             "zero_oi_contracts": zero_oi,
             "call_total": totals["CE"],
             "put_total": totals["PE"],
+            **extra,
         }
-        return payload, len(strikes["CE"] ^ strikes["PE"])
+        return payload, len(sides["CE"] ^ sides["PE"])
