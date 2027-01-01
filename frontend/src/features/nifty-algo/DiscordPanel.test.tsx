@@ -172,3 +172,123 @@ it('queues test intent once without claiming verified delivery', async () => {
   await waitFor(() => expect(api.action).toHaveBeenCalledWith('test', 3))
   expect(await screen.findByText(/Refresh the status to see the result/)).toBeInTheDocument()
 })
+
+type Worker = { operational: boolean; reason: string | null; started_by?: string }
+const RUNNING: Worker = { operational: true, reason: null, started_by: 'OPENALGO' }
+function state(check: string | null, worker: Worker, more: object = {}) {
+  const now = new Date().toISOString()
+  const data = center()
+  return {
+    ...data,
+    settings: {
+      ...data.settings,
+      check,
+      verified: check === 'VERIFIED',
+      updated_at: now,
+      ...more,
+    },
+    health: {
+      ...data.health,
+      worker: { status: worker.operational ? 'IDLE' : 'OUTAGE', heartbeat_at: now, ...worker },
+    },
+  }
+}
+function answer(...states: object[]) {
+  api.read.mockImplementation(async (path: string) => {
+    if (path.startsWith('discord/failures')) return { items: [], next_before: null }
+    return states.length > 1 ? states.shift() : states[0]
+  })
+}
+
+it.each([
+  ['OPENALGO', 'Running, started by OpenAlgo'],
+  ['SEPARATELY', 'Running, started separately'],
+])('says who started the running service: %s', async (started_by, text) => {
+  answer(state('VERIFIED', { ...RUNNING, started_by }))
+  view()
+  expect(await screen.findByText(text)).toBeInTheDocument()
+})
+
+it.each([
+  ['DISCORD_OFF', 'Not running', /Discord is turned off/],
+  ['AUTOMATIC_START_OFF', 'Not running', /Automatic start is turned off/],
+  ['STARTING', 'Starting', /takes a few seconds/],
+  ['RESTARTING', 'Not running', /stopped unexpectedly/],
+  ['NOT_RESPONDING', 'Not responding', /has not reported for a while/],
+  ['LAST_CYCLE_FAILED', 'Running with errors', /tries again by itself/],
+  ['COULD_NOT_START', 'Not running', /Restart OpenAlgo/],
+])('gives the reason the service is not running: %s', async (reason, short, sentence) => {
+  answer(state('VERIFIED', { operational: false, reason }))
+  view()
+  expect(await screen.findByText(short)).toBeInTheDocument()
+  expect(screen.getByText(sentence)).toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent(reason)
+})
+
+it('shows the check after a save and then its result without a refresh', async () => {
+  answer(state('VERIFIED', RUNNING), state('WAITING', RUNNING), state('VERIFIED', RUNNING))
+  view()
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Discord settings' }))
+  expect(screen.getByText(/OpenAlgo checks the bot permissions by itself/)).toBeInTheDocument()
+  expect(screen.queryByText(/verify the bot permissions again/)).not.toBeInTheDocument()
+  fireEvent.submit(
+    screen.getByRole('button', { name: 'Save Discord settings' }).closest('form') as HTMLFormElement
+  )
+  expect(await screen.findByText('Checking permissions')).toBeInTheDocument()
+  expect(api.action).not.toHaveBeenCalled()
+  expect(await screen.findByText('Verified', {}, { timeout: 8000 })).toBeInTheDocument()
+  expect(screen.queryByText('Checking permissions')).not.toBeInTheDocument()
+}, 12_000)
+
+it('lists each permission problem with what to do about it', async () => {
+  const errors = ['bot-status:MISSING_PERMISSIONS', 'live-trades:INVALID_CHANNEL', 'TOKEN_REFUSED']
+  answer(state('PROBLEMS', RUNNING, { verification: { errors } }))
+  view()
+  expect(await screen.findByText('Problems found')).toBeInTheDocument()
+  const list = screen.getByRole('list', { name: 'Discord setup problems' })
+  expect(list).toHaveTextContent(/Strategy status: .*allow the bot to view the channel/)
+  expect(list).toHaveTextContent(/Live trades: .*Check the channel ID/)
+  expect(list).toHaveTextContent(/Copy the token again/)
+  expect(list).not.toHaveTextContent(/[A-Z]{3,}_[A-Z]/)
+  expect(screen.getByRole('button', { name: 'Verify bot permissions' })).toBeEnabled()
+})
+
+it('says that Discord could not be reached and is asked again', async () => {
+  answer(state('UNREACHABLE', RUNNING, { verification: { errors: [] } }))
+  view()
+  expect(await screen.findByText('Not verified')).toBeInTheDocument()
+  expect(screen.getByText(/Discord could not be reached/)).toHaveTextContent(
+    'tries again by itself'
+  )
+  expect(screen.getByRole('button', { name: 'Verify bot permissions' })).toBeEnabled()
+})
+
+it('never shows a check that nobody makes', async () => {
+  answer(state('WAITING', { operational: false, reason: 'AUTOMATIC_START_OFF' }))
+  view()
+  expect(await screen.findByText('Not verified')).toBeInTheDocument()
+  expect(screen.queryByText('Checking permissions')).not.toBeInTheDocument()
+  expect(screen.getByText(/The permissions are not checked yet/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Verify bot permissions' })).toBeEnabled()
+})
+
+it('stops showing a check that got no result for minutes', async () => {
+  answer(state('WAITING', RUNNING, { updated_at: '2026-11-23T04:00:00Z' }))
+  view()
+  expect(await screen.findByText('Not verified')).toBeInTheDocument()
+  expect(screen.queryByText('Checking permissions')).not.toBeInTheDocument()
+})
+
+it('shows the check while the service is still starting after Discord is turned on', async () => {
+  answer(state('WAITING', { operational: false, reason: 'STARTING' }))
+  view()
+  expect(await screen.findByText('Checking permissions')).toBeInTheDocument()
+})
+
+it('does not promise another try while no service runs', async () => {
+  answer(state('UNREACHABLE', { operational: false, reason: 'AUTOMATIC_START_OFF' }))
+  view()
+  expect(await screen.findByText(/Discord could not be reached/)).toHaveTextContent(
+    'Press Verify bot permissions'
+  )
+})

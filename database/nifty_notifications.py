@@ -11,7 +11,7 @@ from decimal import Decimal
 from pydantic import ValidationError
 from sqlalchemy import and_, func, insert, literal, or_, select, update
 
-from database.nifty_notification_ops import NotificationOperations
+from database.nifty_notification_ops import CHECK_DELAYS, NotificationOperations
 from services.nifty_algo.discord_bot import (
     DiscordSettings,
     auto_mode_holds,
@@ -163,6 +163,7 @@ class NotificationStore(NotificationOperations):
             result = {
                 "revision": row.revision,
                 "invalid": invalid,
+                "check": None if invalid else self._check_state(row),
                 "configuration": settings.model_dump(mode="json"),
                 "token_configured": bool(row.token_encrypted),
                 "verified": not invalid
@@ -179,6 +180,19 @@ class NotificationStore(NotificationOperations):
 
                 result["token"] = decrypt_token(row.token_encrypted)
             return result
+
+    @staticmethod
+    def _check_state(row):
+        """Where the permission check of the saved revision stands.
+
+        ``None`` is Discord turned off and never checked.
+        """
+        verification = row.verification or {}
+        if row.verified_revision == row.revision:
+            return "VERIFIED" if verification.get("ready") else "PROBLEMS"
+        if not row.configuration.get("enabled"):
+            return None
+        return "UNREACHABLE" if verification.get("retry_at") else "WAITING"
 
     def save_discord_configuration(self, user_id, revision, configuration, token, now):
         from database.auth_db import encrypt_token
@@ -317,14 +331,43 @@ class NotificationStore(NotificationOperations):
             row = db.get(NiftyDiscordSettings, user_id)
             if row is None or row.revision != revision:
                 raise StateConflict("Discord configuration changed during verification")
-            row.verification = {
-                "ready": result["ready"] is True,
-                "errors": result["errors"][:11],
-                "bot_id": result.get("bot_id"),
-                "verified_at": self._notification_time(now).isoformat(),
-            }
-            row.verified_revision = revision
+            self._answered(row, result, now)
         return self.discord_configuration(user_id)
+
+    def _answered(self, row, result, now):
+        row.verification = {
+            "ready": result["ready"] is True,
+            "errors": result["errors"][:11],
+            "bot_id": result.get("bot_id"),
+            "verified_at": self._notification_time(now).isoformat(),
+        }
+        row.verified_revision = row.revision
+
+    def record_discord_check(self, user_id, revision, result, now):
+        """What the worker's own check of ``revision`` found; None when Discord gave no answer.
+
+        Dropped when the settings were saved again or checked by hand meanwhile.
+        """
+        from database.nifty_algo_db import NiftyDiscordSettings
+
+        now = self._notification_time(now)
+        with self.sessions.begin() as db:
+            self._lock(db, user_id)
+            row = db.get(NiftyDiscordSettings, user_id)
+            if row is None or row.revision != revision or row.verified_revision == revision:
+                return False
+            if result is not None:
+                self._answered(row, result, now)
+                return True
+            attempts = (row.verification or {}).get("attempts", 0) + 1
+            delay = CHECK_DELAYS[min(attempts, len(CHECK_DELAYS)) - 1]
+            row.verification = {
+                "ready": False,
+                "errors": [],
+                "attempts": attempts,
+                "retry_at": (now + timedelta(seconds=delay)).isoformat(),
+            }
+            return True
 
     def project_discord_notifications(self, user_id, now):
         from database.nifty_algo_db import (

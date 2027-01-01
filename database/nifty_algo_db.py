@@ -1981,14 +1981,19 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
             )
             db.flush()
 
-    def claim_notification(self, user_id, *, now, email_only=False):
-        """Fence a single transport attempt. Expired dispatches cannot be replayed."""
+    def claim_notification(self, user_id, *, now, email_only=False, owner=None):
+        """Fence a single transport attempt. Expired dispatches cannot be replayed.
+
+        A worker passes its lease ``owner`` and claims nothing once the lease is lost.
+        """
         from sqlalchemy import case
 
         now = self._notification_time(now)
         self.ensure_user(user_id)
         with self.sessions.begin() as db:
             self._lock(db, user_id)
+            if not self._holds_lease(db, user_id, owner, now):
+                return None
             expired = db.scalars(
                 select(NiftyNotificationDelivery)
                 .where(

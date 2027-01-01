@@ -2,8 +2,8 @@
 
 This is a dedicated bot using Discord API v10 and signed HTTP interactions,
 not per-channel webhooks. It uses the existing HTTPX client, cryptography,
-NIFTY outbox and SMTP integration. No new package or Discord environment
-variable is required. Credentials use the existing auth Fernet encryption.
+NIFTY outbox and SMTP integration. No new package or environment variable is
+required. Credentials use the existing auth Fernet encryption.
 
 ## Setup
 
@@ -19,8 +19,9 @@ variable is required. Credentials use the existing auth Fernet encryption.
    not channel names; configure all ten mappings, authorized user/role IDs and
    optional critical-alert role. Make that role mentionable in the critical
    destination. Arbitrary users, roles, everyone and here are not allowed mentions.
-5. Save settings, then verify bot membership and effective channel permissions.
-   Renames do not affect ID routing. Invalid destinations produce explicit errors.
+5. Turn on "Send notifications to Discord" and save. OpenAlgo then checks the bot's
+   membership and channel permissions by itself, and the page shows the result or a
+   list of what to fix. Renames do not affect ID routing.
 6. Configure the application's HTTPS interactions URL as
    `/api/nifty-algo/discord/interactions/APPLICATION_ID` on your OpenAlgo origin.
    Only this route is CSRF exempt; every request, including PING, needs a valid
@@ -28,9 +29,7 @@ variable is required. Credentials use the existing auth Fernet encryption.
 7. Register read-only commands from the authenticated dashboard. Discord server
    integration permissions must also allow the intended users/roles to invoke
    commands; server-side OpenAlgo authorization is still required.
-8. Start a separate supervised dispatcher under the same protected deployment
-   environment: `uv run --no-sync python -m services.nifty_algo.notification_worker --user YOUR_USERNAME`.
-   `--once` runs one bounded cycle. Do not run the bot in a protection job.
+8. Nothing has to be started by hand. See "The message service" below.
 9. Queue a dashboard test message. Inspect durable attempt status; enqueue
    acceptance alone is not delivery. Test critical Discord failure and Gmail
    fallback in a controlled environment before operational acceptance.
@@ -38,8 +37,53 @@ variable is required. Credentials use the existing auth Fernet encryption.
 The worker reads the existing DATABASE_URL and auth-encryption environment.
 Preserve API_KEY_PEPPER and FERNET_SALT with backups. Rotation uses a replacement
 token submitted through the authenticated application. Tokens never return to
-the browser, events, reports or provider-error payloads. Every settings change
-invalidates prior verification and requires a new permission check.
+the browser, events, reports or provider-error payloads.
+
+## The message service
+
+Messages are sent by a process of their own, `services/nifty_algo/notification_worker.py`.
+OpenAlgo starts it while Discord is turned on and stops it when you turn Discord off or
+stop OpenAlgo. This works with `uv run app.py` on Windows and with gunicorn and Docker on
+Linux. It never delays startup or trading.
+
+- **If it stops unexpectedly**, OpenAlgo starts it again after 2 seconds, then 10, 30 and
+  120 seconds, then every 5 minutes. `log/errors.jsonl` records the exit code.
+- **If OpenAlgo is killed**, the service notices and ends by itself.
+- **The Discord page shows** whether it is running, who started it, when it was last seen,
+  and the reason when it is not running.
+
+**To start it yourself**, set `NIFTY_DISCORD_WORKER_AUTOSTART = 'FALSE'` in `.env`, restart
+OpenAlgo and run:
+
+```bash
+uv run --no-sync python -m services.nifty_algo.notification_worker --user YOUR_USERNAME
+```
+
+`--once` runs one cycle. OpenAlgo never stops a service it did not start: one that you
+started by hand keeps running when Discord is turned off, and sends nothing until it is
+turned on again. While it runs, OpenAlgo starts no second one.
+
+**Only one service sends at a time.** The active one holds a lease in its heartbeat row,
+renews it every cycle and loses it 30 seconds after it stops renewing. Any other one waits.
+The lease is checked again inside the transaction that claims a message. The lease does not
+prove that a message was not sent: the claim does, as described under "Delivery and
+escalation". A message whose outcome is unknown after a takeover is held and never sent
+again by itself.
+
+## When the bot permissions are checked
+
+- **After every save with Discord turned on.** Saving makes no Discord request. The message
+  service checks the saved settings on its next cycle, and no message is sent until they are
+  verified. Critical alerts keep their Gmail fallback.
+- **Again by itself when Discord could not be reached**, after 30 seconds, then 1, 2 and 5
+  minutes, then every 15 minutes.
+- **Not again when Discord answered with a problem.** The page says what to do. Fix it, then
+  press "Verify bot permissions".
+- **Not after a restart or an update.** The result belongs to the saved settings. A result
+  for older settings never counts for newer ones.
+
+Without a running message service nothing is checked automatically. The page says so, and
+"Verify bot permissions" works without it.
 
 ## What a message looks like
 

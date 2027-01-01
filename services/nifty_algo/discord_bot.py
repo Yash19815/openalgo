@@ -286,6 +286,10 @@ def command_definitions():
     return definitions
 
 
+class _Refused(Exception):
+    """Discord answered that the bot may not look: a problem to fix, not an outage."""
+
+
 class DiscordREST:
     """Fixed official API origin. All requests have a deadline and refuse redirects."""
 
@@ -312,18 +316,29 @@ class DiscordREST:
         )
 
     def validate(self, settings):
-        """Verify bot membership and effective permissions, including overwrites."""
+        """Verify bot membership and effective permissions, including overwrites.
+
+        A refusal by Discord is a problem to fix and is returned. Anything else that
+        is not an answer raises, and can be asked again.
+        """
 
         def get(path):
             response = self.request("GET", path)
+            if response.status_code == 401:
+                raise _Refused("TOKEN_REFUSED")
+            if response.status_code in (403, 404) and path.startswith("/guilds/"):
+                raise _Refused("BOT_NOT_IN_SERVER")
             if response.status_code != 200 or len(response.content) > 1048576:
                 raise ValueError("Discord configuration verification unavailable")
             return response.json()
 
-        me = get("/users/@me")
-        member = get(f"/guilds/{settings.guild_id}/members/{me['id']}")
-        roles = get(f"/guilds/{settings.guild_id}/roles")
-        channels = get(f"/guilds/{settings.guild_id}/channels")
+        try:
+            me = get("/users/@me")
+            member = get(f"/guilds/{settings.guild_id}/members/{me['id']}")
+            roles = get(f"/guilds/{settings.guild_id}/roles")
+            channels = get(f"/guilds/{settings.guild_id}/channels")
+        except _Refused as refusal:
+            return {"ready": False, "errors": [str(refusal)], "bot_id": None}
         role_ids = {settings.guild_id, *member.get("roles", [])}
         base = 0
         for role in roles:

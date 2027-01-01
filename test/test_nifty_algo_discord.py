@@ -146,6 +146,7 @@ def test_429_cooldown_survives_restart_and_does_not_block_fallback(store):
     email = Mock(return_value={"outcome": "DELIVERED", "code": "SMTP_ACCEPTED"})
     worker = NotificationWorker(store, USER, transport=transport, email=email, clock=lambda: NOW)
     assert worker.tick()["status"] == "RETRY"
+    worker.close()
     restarted = NotificationWorker(
         NiftyStore(store.engine),
         USER,

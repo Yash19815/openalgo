@@ -17,6 +17,7 @@ from services.nifty_algo.discord_bot import (
     private_response,
     verify_interaction,
 )
+from services.nifty_algo.notification_process import EXTENSION, worker_reason
 from services.nifty_algo.safe_logging import log_failure
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -55,10 +56,15 @@ def register_discord_routes(bp):
         if request.args:
             return jsonify(status="error", message="Discord controls take no query parameters"), 400
         if request.method == "GET":
+            settings = store().discord_configuration(session["user"])
+            health = store().notification_health(session["user"])
+            health["worker"]["reason"] = worker_reason(
+                current_app.extensions.get(EXTENSION), session["user"], settings, health["worker"]
+            )
             return success(
                 {
-                    "settings": store().discord_configuration(session["user"]),
-                    "health": store().notification_health(session["user"]),
+                    "settings": settings,
+                    "health": health,
                     "deliveries": store().notifications(session["user"]),
                     "incidents": store().safety_status(session["user"])["incidents"],
                 }

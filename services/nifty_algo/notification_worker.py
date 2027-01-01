@@ -1,12 +1,15 @@
 """Bounded outbox dispatcher, run as a separate process from trading protection.
 
+OpenAlgo starts it (see ``notification_process``), or a person does by hand.
 No scheduler job, thread pool or bot gateway shares protection capacity.
 Tests inject both providers; this module never sends at import time.
 """
 
+import threading
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from database.nifty_notification_ops import OPENALGO_OWNER
 from utils.logging import get_logger
 
 from .discord_bot import DiscordREST, DiscordSettings, message_payload
@@ -16,16 +19,44 @@ from .safe_logging import log_failure
 logger = get_logger(__name__)
 
 
+class PermissionCheck:
+    """One permission check of one saved revision, on a thread of its own.
+
+    The worker's cycle goes on meanwhile, so a slow Discord holds up neither the
+    lease nor an alert. ``answer`` stays None when Discord gave none.
+    """
+
+    def __init__(self, transport, settings, revision):
+        self.revision, self.answer = revision, None
+        self._ask = lambda: transport.validate(settings)
+        self.thread = threading.Thread(target=self._run, name="discord-check", daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        try:
+            answer = self._ask()
+            self.answer = {**answer, "errors": list(answer["errors"])}
+        except Exception as error:
+            log_failure(logger, "NIFTY Discord permission check", error)
+
+
 class NotificationWorker:
-    def __init__(self, store, user_id, *, transport=None, email=None, clock=None):
+    def __init__(
+        self, store, user_id, *, transport=None, email=None, clock=None, with_openalgo=False
+    ):
         self.store, self.user_id = store, user_id
         self.transport, self.email = transport, email
         self.clock = clock or (lambda: datetime.now(UTC))
-        self.owner = uuid4().hex
+        self.owner = ((OPENALGO_OWNER if with_openalgo else "") + uuid4().hex)[:32]
+        self.check = None
 
     def tick(self):
-        self.store.heartbeat_notification_worker(self.user_id, self.owner, self.clock())
+        if not self.store.heartbeat_notification_worker(self.user_id, self.owner, self.clock()):
+            # Another worker is the sender. Its checks count, not one begun here before.
+            self.check = None
+            return {"status": "STANDBY"}
         try:
+            self._check_permissions(self.clock())
             result = self._dispatch()
             self._report_due()
             self.store.heartbeat_notification_worker(
@@ -44,6 +75,29 @@ class NotificationWorker:
     def close(self):
         self.store.heartbeat_notification_worker(self.user_id, self.owner, self.clock(), "STOPPED")
 
+    def _check_permissions(self, now):
+        """Collect a finished permission check, or begin the one that is due."""
+        if self.check is not None:
+            if not self.check.thread.is_alive():
+                self.store.record_discord_check(
+                    self.user_id, self.check.revision, self.check.answer, now
+                )
+                self.check = None
+            return
+        configuration = self.store.discord_configuration(self.user_id)
+        if configuration is None or configuration["check"] not in ("WAITING", "UNREACHABLE"):
+            return
+        retry_at = (configuration["verification"] or {}).get("retry_at")
+        if retry_at and now < datetime.fromisoformat(retry_at):
+            return
+        # Read again with the token: it belongs to the revision read with it.
+        configuration = self.store.discord_configuration(self.user_id, secrets=True)
+        self.check = PermissionCheck(
+            self.transport or DiscordREST(configuration["token"]),
+            DiscordSettings.model_validate(configuration["configuration"]),
+            configuration["revision"],
+        )
+
     def _dispatch(self):
         now = self.clock()
         configuration = self.store.discord_configuration(self.user_id, secrets=True)
@@ -58,7 +112,9 @@ class NotificationWorker:
         self.store.project_routine_digests(self.user_id, now)
         self.store.schedule_incident_reminders(self.user_id, now)
         discord_ready = settings.enabled and configuration["verified"]
-        claim = self.store.claim_notification(self.user_id, now=now, email_only=not discord_ready)
+        claim = self.store.claim_notification(
+            self.user_id, now=self.clock(), email_only=not discord_ready, owner=self.owner
+        )
         if claim is None:
             return {"status": "IDLE" if discord_ready else "CONFIGURATION_NOT_VERIFIED"}
         if claim["destination"] == "email_fallback":
@@ -85,7 +141,7 @@ class NotificationWorker:
         config = self.store.discord_configuration(self.user_id, secrets=True)
         if config is None:
             return
-        claim = self.store.claim_discord_report(self.user_id, self.clock())
+        claim = self.store.claim_discord_report(self.user_id, self.clock(), owner=self.owner)
         if claim is None:
             return
         settings = (
@@ -182,6 +238,27 @@ class NotificationWorker:
             return {"outcome": "AMBIGUOUS", "code": "SMTP_UNKNOWN"}
 
 
+def openalgo_is_gone():
+    """OpenAlgo holds the other end of this process's standard input and sends nothing.
+
+    A closed pipe means it asked this worker to stop, or that it was killed.
+    """
+    import sys
+
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        try:
+            _winapi.PeekNamedPipe(msvcrt.get_osfhandle(0), 0)
+        except OSError:
+            return True
+        return False
+    import select
+
+    return bool(select.select([0], [], [], 0)[0])
+
+
 def main():
     import argparse
     import os
@@ -198,12 +275,15 @@ def main():
     )
     parser.add_argument("--user", required=True, help="Existing OpenAlgo username")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--with-openalgo", action="store_true", help="Used by OpenAlgo itself: stop when it stops"
+    )
     args = parser.parse_args()
     load_dotenv()
     engine = create_db_engine(os.environ["DATABASE_URL"])
     store = NiftyStore(engine)
     store.initialize()
-    worker = NotificationWorker(store, args.user)
+    worker = NotificationWorker(store, args.user, with_openalgo=args.with_openalgo)
     stopping = False
 
     def stop(_signal, _frame):
@@ -212,8 +292,12 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+
+    def told_to_stop():
+        return stopping or (args.with_openalgo and openalgo_is_gone())
+
     try:
-        while not stopping:
+        while not told_to_stop():
             try:
                 worker.tick()
             except Exception as error:
@@ -221,7 +305,9 @@ def main():
                 log_failure(logger, "NIFTY notification cycle; durable records retained", error)
             if args.once:
                 break
-            time.sleep(1)
+            for _ in range(5):
+                if not told_to_stop():
+                    time.sleep(0.2)
     finally:
         from utils.httpx_client import cleanup_httpx_client
 
@@ -233,4 +319,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # A traceback on the console could show settings or provider text.
+        log_failure(logger, "NIFTY notification worker", error)
+        raise SystemExit(1) from None

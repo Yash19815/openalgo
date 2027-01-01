@@ -6,6 +6,13 @@ from uuid import uuid4
 
 from sqlalchemy import and_, func, or_, select
 
+#: A worker that OpenAlgo started marks its lease with this, so the page can say so.
+#: It is a label only: nothing is ever started or stopped by it.
+OPENALGO_OWNER = "openalgo-"
+
+#: Seconds until the worker asks Discord again when it could not be reached.
+CHECK_DELAYS = (30, 60, 120, 300, 900)
+
 
 class NotificationOperations:
     def notification_failures(self, user_id, *, before=None):
@@ -45,6 +52,11 @@ class NotificationOperations:
             }
 
     def heartbeat_notification_worker(self, user_id, owner, now, status="RUNNING"):
+        """Take or renew the lease to send. False while another worker holds it.
+
+        The lease only chooses the active worker. It says nothing about whether a
+        message was sent: the committed claim of each delivery protects that.
+        """
         from database.nifty_algo_db import NiftyEvent, NiftyNotificationWorker, _instant
 
         now = self._notification_time(now)
@@ -54,7 +66,11 @@ class NotificationOperations:
         with self.sessions.begin() as db:
             self._lock(db, user_id)
             row = db.get(NiftyNotificationWorker, user_id)
-            if row and row.owner != owner and status == "STOPPED":
+            if (
+                row
+                and row.owner != owner
+                and (status == "STOPPED" or self._lease_current(row, now))
+            ):
                 return False
             if row is None:
                 row = NiftyNotificationWorker(
@@ -76,6 +92,38 @@ class NotificationOperations:
             row.expires_at = now if status == "STOPPED" else now + timedelta(seconds=30)
             return True
 
+    @staticmethod
+    def _lease_current(row, now):
+        from database.nifty_algo_db import _instant
+
+        return row.status != "STOPPED" and datetime.fromisoformat(_instant(row.expires_at)) > now
+
+    def _holds_lease(self, db, user_id, owner, now):
+        """Read inside the claim's own transaction, under the owner lock.
+
+        ``None`` is a caller that is not a worker and has no lease to lose.
+        """
+        from database.nifty_algo_db import NiftyNotificationWorker
+
+        if owner is None:
+            return True
+        row = db.get(NiftyNotificationWorker, user_id)
+        return row is not None and row.owner == owner and self._lease_current(row, now)
+
+    def notification_worker_targets(self, now):
+        """Each user with Discord turned on, and whether some worker holds their lease."""
+        from database.nifty_algo_db import NiftyDiscordSettings, NiftyNotificationWorker
+
+        with self.sessions() as db:
+            leases = {row.user_id: row for row in db.scalars(select(NiftyNotificationWorker))}
+            return {
+                user_id: user_id in leases and self._lease_current(leases[user_id], now)
+                for user_id, configuration in db.execute(
+                    select(NiftyDiscordSettings.user_id, NiftyDiscordSettings.configuration)
+                )
+                if (configuration or {}).get("enabled")
+            }
+
     def notification_worker_health(self, user_id, now):
         with self.sessions() as db:
             return self._notification_worker_health(db, user_id, now)
@@ -87,11 +135,12 @@ class NotificationOperations:
         row = db.get(NiftyNotificationWorker, user_id)
         if row is None:
             return {"status": "NOT_STARTED", "operational": False, "heartbeat_at": None}
-        fresh = datetime.fromisoformat(_instant(row.expires_at)) > now and row.status != "STOPPED"
+        fresh = NotificationOperations._lease_current(row, now)
         return {
             "status": row.status if fresh or row.status == "STOPPED" else "OUTAGE",
             "operational": fresh and row.status in ("RUNNING", "IDLE", "BUSY"),
             "heartbeat_current": fresh,
+            "started_by": "OPENALGO" if row.owner.startswith(OPENALGO_OWNER) else "SEPARATELY",
             "heartbeat_at": _instant(row.heartbeat_at),
             "expires_at": _instant(row.expires_at),
             "trading_safety_authority": False,
@@ -380,12 +429,14 @@ class NotificationOperations:
             )
         return {"type": 5, "data": {"flags": 64}}
 
-    def claim_discord_report(self, user_id, now):
+    def claim_discord_report(self, user_id, now, *, owner=None):
         from database.auth_db import decrypt_token
         from database.nifty_algo_db import NiftyDiscordReportRequest
 
         with self.sessions.begin() as db:
             self._lock(db, user_id)
+            if not self._holds_lease(db, user_id, owner, now):
+                return None
             rows = list(
                 db.scalars(
                     select(NiftyDiscordReportRequest)

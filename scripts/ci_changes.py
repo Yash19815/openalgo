@@ -46,6 +46,15 @@ RULES: tuple[tuple[tuple[str, ...], set[str]], ...] = (
         ),
         {"full"},
     ),
+    # The message service is a child process, which the web server jobs start for real.
+    (
+        (
+            "services/nifty_algo/notification_process.py",
+            "services/nifty_algo/notification_worker.py",
+            "test/test_nifty_algo_notification_process.py",
+        ),
+        {"nifty", *PYTHON},
+    ),
     (("services/nifty_algo/*", "blueprints/nifty_algo.py", "test/test_nifty*"), {"nifty"}),
     # test_nifty_algo_report_labels.py compares the Python labels with this file.
     (("frontend/src/features/nifty-algo/labels.ts",), {"frontend", "nifty"}),

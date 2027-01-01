@@ -1524,6 +1524,7 @@ def test_private_report_replies(store, monkeypatch, case, title, text):
     if case == "damaged":
         found.side_effect = ValueError("private path")
     monkeypatch.setattr(worker, "_attachment", found)
+    store.heartbeat_notification_worker(USER, worker.owner, AT)
     worker._report_due()
     payload, attachment = transport.edit_private_report.call_args.args[2:]
     (card,) = payload["embeds"]

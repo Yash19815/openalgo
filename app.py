@@ -1144,6 +1144,12 @@ def shutdown_database_sessions(exception=None):
 logger.debug("Starting WebSocket proxy")
 start_websocket_proxy(app)
 
+# The NIFTY Discord message service, a child process of its own for whoever has
+# Discord turned on. Returns at once and never raises.
+from services.nifty_algo.notification_process import start_notification_worker
+
+start_notification_worker(app)
+
 # Under the gthread worker, end Socket.IO sessions as soon as gunicorn starts
 # its graceful stop: each open session holds a worker thread, and a thread
 # still held when the window closes turns the stop into a kill. A no-op under

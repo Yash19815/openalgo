@@ -8,6 +8,26 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: Discord messages without a second terminal
+
+- **OpenAlgo now starts and stops the Discord message service by itself.** It runs while
+  Discord is turned on, restarts after a failure, and ends with OpenAlgo. This works with
+  `uv run app.py` on Windows and with the server and Docker installs on Linux.
+- **If you start the service yourself today, you can stop doing that.** If you keep it,
+  OpenAlgo leaves it alone and starts no second one. To turn the automatic start off, set
+  `NIFTY_DISCORD_WORKER_AUTOSTART = 'FALSE'` in `.env` and restart.
+- **Only one message service sends at a time.** A second one for the same user now waits,
+  where both used to send. After a crash, another one takes over within about 30 seconds.
+- **Bot permissions are checked by themselves after you save.** The Discord page shows
+  "Checking permissions" and then the result, or what to fix in Discord. If Discord cannot
+  be reached, OpenAlgo tries again, at most 15 minutes apart. A restart or an update needs
+  no new check.
+- **The Discord page says whether the service is running**, who started it, when it was
+  last seen, and why it is not running.
+- Message wording, channels, commands and trading did not change, and the database needs
+  no change. It has been tested without a real Discord server. Details:
+  [Discord guide](nifty-algo/DISCORD_INTEGRATION.md).
+
 ### NIFTY algo: Discord messages you can read
 
 - **Discord messages now say what happened, in plain words.** Each one has a short title
