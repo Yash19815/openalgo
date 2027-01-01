@@ -2013,8 +2013,6 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
             settings = db.get(NiftyDiscordSettings, user_id)
             email_only = False
             if owner is not None:
-                if settings is not None:
-                    self._cancel_turned_off(db, user_id, settings.configuration, now)
                 if settings is None or settings.revision != revision:
                     return None
                 email_only = not (

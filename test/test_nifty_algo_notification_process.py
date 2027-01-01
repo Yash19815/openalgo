@@ -4,6 +4,7 @@ The child processes here cannot reach Discord: their proxy is a closed local por
 Nothing in this file needs POSIX, and CI runs all of it on Windows too.
 """
 
+import contextlib
 import logging
 import os
 import shutil
@@ -61,6 +62,23 @@ while True:
 """
 
 
+#: The same under the Flask reloader, which runs all of it twice: in the process
+#: that watches the files and in the one that serves.
+RELOADED = (
+    OPENALGO.replace("while True:\n    time.sleep(0.2)\n", "")
+    + """
+from werkzeug._reloader import run_with_reloader
+run_with_reloader(
+    lambda: time.sleep(600),
+    extra_files=[os.environ["WATCHED"]],
+    exclude_patterns=["*.py", "*.pyc"],
+    interval=0.2,
+    reloader_type="stat",
+)
+"""
+)
+
+
 @pytest.fixture
 def store(tmp_path):
     engine = create_db_engine(f"sqlite:///{(tmp_path / 'worker.db').as_posix()}")
@@ -103,8 +121,10 @@ def health(store):
 
 def environment(tmp_path, **extra):
     closed = "http://127.0.0.1:9"
+    # A proxy set in lower case would win over the closed one.
+    inherited = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
     return {
-        **os.environ,
+        **inherited,
         "DATABASE_URL": f"sqlite:///{(tmp_path / 'worker.db').as_posix()}",
         "LOG_DIR": str(tmp_path / "log"),
         "HTTP_PROXY": closed,
@@ -401,6 +421,30 @@ def test_worker_starts_with_openalgo_and_ctrl_c_stops_both(store, processes, tmp
     assert TOKEN.encode() not in written
 
 
+def test_the_worker_leaves_the_daily_log_file_to_openalgo(store, monkeypatch, tmp_path):
+    """Windows cannot rename a file that a second process holds open, so OpenAlgo could
+    not start a new daily log and would write no more to it."""
+    logs = tmp_path / "log"
+    for name, value in environment(tmp_path, LOG_TO_FILE="True").items():
+        monkeypatch.setenv(name, value)
+    turn(store, True)
+    supervisor = WorkerSupervisor(store)
+    try:
+        supervisor.reconcile()
+        until(lambda: health(store)["operational"])
+        assert (logs / "errors.jsonl").exists()
+        assert list(logs.glob("openalgo_*.log*")) == []
+    finally:
+        supervisor.stop()
+
+
+def test_one_cycle_by_hand_finishes_the_permission_check(store, processes, tmp_path):
+    """Its Discord is unreachable here, which is an answer the page can show."""
+    store.save_discord_configuration(USER, 0, configuration(), TOKEN, datetime.now(UTC))
+    assert processes("-m", MODULE, "--user", USER, "--once").wait(60) == 0
+    assert store.discord_configuration(USER)["check"] == "UNREACHABLE"
+
+
 def test_turning_discord_on_and_off_while_openalgo_runs(store, processes):
     app = openalgo(processes)
     time.sleep(3)
@@ -451,6 +495,34 @@ def test_a_worker_started_by_hand_is_left_alone(store, processes):
         app.wait(20)
         time.sleep(2)
         assert manual.poll() is None and health(store)["operational"]
+
+
+def test_a_reload_replaces_the_one_worker(store, processes, tmp_path):
+    turn(store, True)
+    script, watched = tmp_path / "reloaded.py", tmp_path / "watched.txt"
+    script.write_text(RELOADED, encoding="utf-8")
+    watched.write_text("1", encoding="utf-8")
+    python_path = os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH"))))
+    app = processes(str(script), FLASK_DEBUG="True", WATCHED=str(watched), PYTHONPATH=python_path)
+    until(lambda: health(store)["operational"])
+    before = workers_of(app)
+    assert before
+    server = before[0].ppid()
+    time.sleep(1)
+    watched.write_text("2", encoding="utf-8")
+    os.utime(watched, (time.time() + 5,) * 2)
+    until(lambda: ended(before), 15)
+    until(lambda: workers_of(app) and health(store)["operational"])
+    after = workers_of(app)
+    assert len(after) == len(before) and after[0].ppid() != server
+    family = psutil.Process(app.pid).children(recursive=True)
+    app.kill()
+    # A killed reloader can leave the serving process behind, with or without a worker.
+    for process in family:
+        if process not in after:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
+    until(lambda: ended(after), 15)
 
 
 def test_two_openalgo_processes_share_one_sender(store, processes):

@@ -241,7 +241,12 @@ it('shows the check after a save and then its result without a refresh', async (
 }, 12_000)
 
 it('lists each permission problem with what to do about it', async () => {
-  const errors = ['bot-status:MISSING_PERMISSIONS', 'live-trades:INVALID_CHANNEL', 'TOKEN_REFUSED']
+  const errors = [
+    'bot-status:MISSING_PERMISSIONS',
+    'live-trades:INVALID_CHANNEL',
+    'TOKEN_REFUSED',
+    'TOKEN_UNREADABLE',
+  ]
   answer(state('PROBLEMS', RUNNING, { verification: { errors } }))
   view()
   expect(await screen.findByText('Problems found')).toBeInTheDocument()
@@ -249,6 +254,7 @@ it('lists each permission problem with what to do about it', async () => {
   expect(list).toHaveTextContent(/Strategy status: .*allow the bot to view the channel/)
   expect(list).toHaveTextContent(/Live trades: .*Check the channel ID/)
   expect(list).toHaveTextContent(/Copy the token again/)
+  expect(list).toHaveTextContent(/Enter the bot token again and save/)
   expect(list).not.toHaveTextContent(/[A-Z]{3,}_[A-Z]/)
   expect(screen.getByRole('button', { name: 'Verify bot permissions' })).toBeEnabled()
 })

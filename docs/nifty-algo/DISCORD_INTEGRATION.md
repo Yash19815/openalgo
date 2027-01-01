@@ -51,6 +51,8 @@ Linux. It never delays startup or trading.
 - **If OpenAlgo is killed**, the service notices and ends by itself.
 - **The Discord page shows** whether it is running, who started it, when it was last seen,
   and the reason when it is not running.
+- **Its errors** go to `log/errors.jsonl`. It does not write to the daily log file that
+  `LOG_TO_FILE` turns on.
 
 **To start it yourself**, set `NIFTY_DISCORD_WORKER_AUTOSTART = 'FALSE'` in `.env`, restart
 OpenAlgo and run:
@@ -80,10 +82,9 @@ again by itself.
   so the new settings decide who may receive a report.
 - **Critical alerts** are sent once the new settings are verified. A Gmail fallback that is
   already queued does not wait for that and goes out on the next cycle.
-- **A category you turn off** ends its queued messages as `CANCELLED`, at the save. This is
-  final and not a failure: they are not sent, also when you turn the category on again. A
-  failed message of that category that you send again is cancelled too. Critical alerts
-  cannot be turned off.
+- **A category you turn off** is no longer queued for new events. Messages of that category
+  that are already queued are still sent, once the new settings are verified. Critical
+  alerts cannot be turned off.
 - **Limit: a message that was already claimed cannot be recalled.** It is sent with the
   settings it was claimed with, even if you save new ones a moment later. Its result is
   recorded as usual. If the result is uncertain, it is held and not tried again with the new
@@ -94,7 +95,10 @@ again by itself.
 
 - **After every save with Discord turned on.** Saving makes no Discord request. The message
   service checks the saved settings on its next cycle, and no message is sent until they are
-  verified. Critical alerts keep their Gmail fallback.
+  verified.
+- **A critical alert raised while the permissions are not verified waits too, and is not
+  emailed.** The Gmail fallback starts only after a Discord attempt failed or its result is
+  unknown. Fix a problem shown on the page soon.
 - **Again by itself when Discord could not be reached**, after 30 seconds, then 1, 2 and 5
   minutes, then every 15 minutes.
 - **Not again when Discord answered with a problem.** The page says what to do. Fix it, then

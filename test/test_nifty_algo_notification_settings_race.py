@@ -7,13 +7,12 @@ counts is what reached Discord: the token, the channel and the delivery.
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 
 from database.nifty_algo_db import (
     NiftyDiscordReportRequest,
     NiftyDiscordSettings,
     NiftyNotificationDelivery,
-    StateConflict,
 )
 from services.nifty_algo import notification_worker
 from services.nifty_algo.discord_bot import DiscordSettings, command_response
@@ -118,11 +117,10 @@ def test_settings_saved_before_the_claim_stop_the_claim(store, sender, discord, 
     at_the_claim(sender, lambda: save(store, **CHANGES[change]))
     sender.tick()
     assert discord.sent == []
-    ending = "CANCELLED" if change == "category off" else "PENDING"
-    assert row(store, message) == (ending, 0, None)
+    assert row(store, message) == ("PENDING", 0, None)
 
 
-@pytest.mark.parametrize("change", ["channel", "token", "not yet verified"])
+@pytest.mark.parametrize("change", ["channel", "token", "not yet verified", "category off"])
 def test_the_next_cycles_send_once_with_the_new_settings(store, sender, discord, change):
     message = queue(store, at=NOW)
     at_the_claim(sender, lambda: save(store, **CHANGES[change]))
@@ -282,7 +280,7 @@ def test_a_request_already_started_finishes_once(store, sender, discord, result)
     assert row(store, message)[:2] == (result["outcome"], 1)
 
 
-def test_a_refused_request_is_not_tried_again_for_a_category_turned_off(
+def test_a_refused_request_is_tried_again_also_for_a_category_turned_off(
     store, sender, discord, clock
 ):
     message = queue(store, at=NOW)
@@ -292,7 +290,7 @@ def test_a_refused_request_is_not_tried_again_for_a_category_turned_off(
     assert row(store, message)[0] == "RETRY"
     clock.forward(5)
     verified_cycles(sender)
-    assert len(discord.sent) == 1 and row(store, message)[:2] == ("CANCELLED", 1)
+    assert len(discord.sent) == 2 and row(store, message)[:2] == ("RETRY", 2)
 
 
 # --- recovery ------------------------------------------------------------------
@@ -314,34 +312,19 @@ def test_recovery_and_expiry_still_run_during_a_mismatch(store, sender, discord,
 # --- a category turned off -----------------------------------------------------
 
 
-def test_turning_a_category_off_ends_its_queued_messages_for_good(store, sender, discord):
-    message = queue(store, at=NOW)
-    kept = [
+def test_turning_a_category_off_leaves_its_queued_messages_to_be_sent(store, sender, discord):
+    """The preference decides what is queued from then on, not what already is."""
+    queued = [
+        queue(store, at=NOW),
         queue(store, at=NOW, event_id=901, severity="TRADE"),
         queue(store, at=NOW, event_id=902, severity="CRITICAL"),
     ]
     save(store, preferences={"STATUS": False})
-    assert row(store, message) == ("CANCELLED", 0, None)
-    assert [row(store, other)[0] for other in kept] == ["PENDING", "PENDING"]
-    save(store)
-    verified_cycles(sender, 5)
-    assert sorted(nonce for _, _, nonce in discord.sent) == kept
-    assert store.notification_failures(USER)["items"] == []
-    with pytest.raises(StateConflict):
-        store.replay_dead_notification(USER, message, 0, NOW)
-
-
-def test_messages_left_by_an_older_version_are_cancelled_too(store, sender, discord):
-    """Its save left them queued. The worker ends them, whoever else may claim."""
-    message = queue(store, at=NOW)
-    with store.sessions.begin() as db:
-        db.execute(
-            update(NiftyDiscordSettings).values(
-                configuration=configuration(preferences={"STATUS": False})
-            )
-        )
-    sender.tick()
-    assert discord.sent == [] and row(store, message) == ("CANCELLED", 0, None)
+    assert [row(store, message) for message in queued] == [("PENDING", 0, None)] * 3
+    store.record_event(USER, "discord_test", {}, NOW)
+    verified_cycles(sender, 6)
+    assert sorted(nonce for _, _, nonce in discord.sent) == queued
+    assert [r["status"] for r in store.notifications(USER)] == ["DELIVERED"] * 3
 
 
 def test_a_worker_that_names_no_revision_claims_nothing(store, worker):

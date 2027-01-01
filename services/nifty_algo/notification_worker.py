@@ -92,6 +92,13 @@ class NotificationWorker:
             return
         # Read again with the token: it belongs to the revision read with it.
         configuration = self.store.discord_configuration(self.user_id, secrets=True)
+        if not configuration["token"]:
+            # The encryption keys changed. Raising here would hold up the email fallback.
+            unreadable = {"ready": False, "errors": ["TOKEN_UNREADABLE"]}
+            self.store.record_discord_check(
+                self.user_id, configuration["revision"], unreadable, now
+            )
+            return
         self.check = PermissionCheck(
             self.transport or DiscordREST(configuration["token"]),
             DiscordSettings.model_validate(configuration["configuration"]),
@@ -305,6 +312,10 @@ def main():
         while not told_to_stop():
             try:
                 worker.tick()
+                if args.once and worker.check is not None:
+                    # No later cycle collects the answer.
+                    worker.check.thread.join(60)
+                    worker._check_permissions(worker.clock())
             except Exception as error:
                 # Provider errors cannot print credentials or untrusted response bodies.
                 log_failure(logger, "NIFTY notification cycle; durable records retained", error)

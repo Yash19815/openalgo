@@ -64,6 +64,8 @@ const CATEGORIES = [
 const PROBLEMS: Record<string, string> = {
   TOKEN_REFUSED:
     'Discord refused the bot token. Copy the token again from the Discord developer page and save it here.',
+  TOKEN_UNREADABLE:
+    'OpenAlgo cannot read the saved bot token any more. Enter the bot token again and save.',
   BOT_NOT_IN_SERVER:
     'The bot is not in this Discord server. Check the server ID, and invite the bot to the server.',
   INVALID_CHANNEL:

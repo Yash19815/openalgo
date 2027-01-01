@@ -120,9 +120,12 @@ class WorkerSupervisor:
             child.proc = subprocess.Popen(
                 [*COMMAND, f"--user={user}", "--with-openalgo"],
                 cwd=Path(__file__).resolve().parents[2],
+                # The daily log file stays OpenAlgo's alone: Windows cannot rename it
+                # at midnight while a second process holds it open. Errors still go to
+                # errors.jsonl.
+                env={**os.environ, "LOG_TO_FILE": "False"},
                 stdin=subprocess.PIPE,
-                # The worker writes its own log files. Without a console window of
-                # its own it has nowhere to print on Windows.
+                # Without a console window of its own it has nowhere to print on Windows.
                 stdout=subprocess.DEVNULL if windows else None,
                 stderr=subprocess.DEVNULL if windows else None,
                 creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,

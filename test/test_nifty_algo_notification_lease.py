@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from database import sqlite_lock_deadline
-from database.nifty_algo_db import NiftyStore, StateConflict
+from database.nifty_algo_db import NiftyDiscordSettings, NiftyStore, StateConflict
 from services.nifty_algo.discord_bot import DiscordREST, DiscordSettings
 from services.nifty_algo.notification_worker import NotificationWorker
 from test.test_nifty_algo_discord import (
@@ -443,6 +443,25 @@ def test_no_token_in_logs_when_the_check_fails(store, worker, caplog):
     check_finished(sender)
     sender.tick()
     assert caplog.records and "test-only-bot-token" not in caplog.text
+
+
+def test_a_saved_token_that_cannot_be_read_holds_up_no_email_fallback(store, worker):
+    """After the encryption keys changed. The trader has to enter the token again."""
+    configured(store)
+    critical(store)
+    failing = worker()
+    failing.transport.send.return_value = {"outcome": "DEAD", "code": "HTTP_403"}
+    failing.tick()
+    failing.close()
+    saved(store, 1)
+    with store.sessions.begin() as db:
+        db.get(NiftyDiscordSettings, USER).token_encrypted = "not readable"
+    sender = worker(transport=None)
+    assert sender.tick()["status"] == "DELIVERED"
+    assert sender.email.call_count == 1 and sender.check is None
+    result = store.discord_configuration(USER)
+    assert result["check"] == "PROBLEMS"
+    assert result["verification"]["errors"] == ["TOKEN_UNREADABLE"]
 
 
 def test_which_users_need_a_worker(store):
