@@ -41,6 +41,52 @@ token submitted through the authenticated application. Tokens never return to
 the browser, events, reports or provider-error payloads. Every settings change
 invalidates prior verification and requires a new permission check.
 
+## What a message looks like
+
+Every message has a short title, a few plain lines and a footer. For example:
+
+```text
+Trade closed
+Sold NIFTY 5 Jan 25150 CE.
+Quantity: 65
+Price: ₹182.50
+Total: ₹11,862.50
+Charges: ₹62.10
+Net profit after all charges: ₹412.35
+Reason: Target reached
+Sandbox | 1 Jan, 9:35 AM
+```
+
+- The footer names the account and the time of the event in IST. Research trades say
+  "Research only, no trade placed".
+- Trade facts come from the recorded order and trade. A value that was not recorded is
+  left out. Only the total is worked out: recorded price times recorded quantity.
+- Start, pause, stop, kill switch and settings messages say whether you or Auto mode did
+  it. They say nothing about it when that was not recorded.
+- Green is a trade closed in profit. Red is a losing trade or a critical alert. Amber is
+  a warning. Everything else is blue. The words say the same without the colour.
+- Safety alerts show the incident number for `/ack`. No other internal number, code,
+  settings value or UTC time is shown.
+- OpenAlgo also tells you when Auto mode turns itself off, and when it cannot start
+  because of the kill switch, the daily loss lock or an open safety alert. The same cause
+  is told once until the strategy starts. Ordinary waiting sends nothing.
+
+`services/nifty_algo/discord_messages.py` holds all the wording. Messages queued in the
+older format use it too.
+
+## Which events are sent
+
+- **Discord turned on for the first time:** messages begin with the next event. Earlier
+  events, research trades and research results are not sent. A critical incident that is
+  still open keeps its normal reminders.
+- **Discord turned on again:** what happened while it was off is not sent, except safety
+  incidents that are still open.
+- **More than one hour old:** a waiting message gets the final status `EXPIRED`. It is
+  not sent, retried or listed as a failure. Critical alerts, reports and safety incidents
+  that are still open are exempt, and so is a message you send again yourself. The worker
+  applies this before each send, also while Discord is off or not verified, so it clears
+  old messages from before this rule.
+
 ## Commands and authorization
 
 `/status`, `/position`, `/today`, `/month`, `/health`, `/report daily`,
@@ -97,8 +143,9 @@ does not change primary event counts, positions or P&L.
 
 Routine trailing-stop changes and closed research opportunities also use durable
 60-second digests, at most 50 source events and ten displayed details per cycle.
-Research messages label underlying ATR studies as not options P&L. Previously
-queued trailing events are excluded. No new event is written to the PAPER ledger
+Research messages say that the studies follow the NIFTY price and do not show
+option profit or loss. Previously queued trailing events are excluded, and so are
+changes more than one hour old. No new event is written to the PAPER ledger
 to notify independent research activity.
 
 Unresolved incidents produce reminders at 2, 5 and 15 minutes, then the configured

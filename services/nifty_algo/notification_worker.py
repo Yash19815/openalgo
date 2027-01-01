@@ -10,6 +10,7 @@ from uuid import uuid4
 from utils.logging import get_logger
 
 from .discord_bot import DiscordREST, DiscordSettings, message_payload
+from .discord_messages import REPORTS, card
 from .safe_logging import log_failure
 
 logger = get_logger(__name__)
@@ -66,7 +67,8 @@ class NotificationWorker:
             transport = self.transport or DiscordREST(configuration["token"])
             channel = settings.channels.get(claim["destination"])
             payload = message_payload(claim["envelope"], settings, claim["id"])
-            if claim["envelope"].get("kind") == "report_generated":
+            # An older version queued reports under the report's own kind.
+            if claim["envelope"].get("severity") == "REPORT":
                 try:
                     attachment = self._attachment(claim["envelope"].get("report_id"))
                     result = transport.send(channel, payload, attachment=attachment)
@@ -102,33 +104,32 @@ class NotificationWorker:
                 or set(request["roles"]) & set(settings.authorized_roles)
             )
         )
+        title, text, attachment = "Report not attached", None, None
+        if not authorized:
+            title, text = (
+                "Report not available",
+                "You are no longer allowed to use this command here.",
+            )
+        elif request.get("report_id") is None:
+            title, text = "Report not available", f"There is no report to send yet. {REPORTS}"
+        elif request["limit"] <= 0:
+            text = f"The bot may not attach files here. {REPORTS}"
+        else:
+            try:
+                attachment = self._attachment(request["report_id"])
+                if len(attachment[1]) > request["limit"]:
+                    attachment = None
+                    text = f"The report is too large to attach here. {REPORTS}"
+                else:
+                    title, text = "Report ready", "The report is attached."
+            except (OSError, ValueError, LookupError):
+                text = f"The report file could not be checked. {REPORTS}"
         payload = {
-            "content": "Private report unavailable. Use authenticated OpenAlgo Reports.",
+            "content": "",
+            "embeds": [card(title, [text], self.clock())],
             "allowed_mentions": NO_MENTIONS,
             "attachments": [],
         }
-        attachment = None
-        if authorized and request.get("report_id") is not None:
-            try:
-                if request["limit"] <= 0:
-                    payload["content"] = (
-                        "Report is archived. Attachment permission or allowance is unavailable; use authenticated OpenAlgo Reports."
-                    )
-                else:
-                    attachment = self._attachment(request["report_id"])
-                    if len(attachment[1]) > request["limit"]:
-                        attachment = None
-                        payload["content"] = (
-                            "Archived report exceeds this interaction's attachment allowance. Use authenticated OpenAlgo Reports."
-                        )
-                    else:
-                        payload["content"] = (
-                            "Owned, integrity-verified archived NIFTY report. PAPER simulation only."
-                        )
-            except (OSError, ValueError, LookupError):
-                payload["content"] = (
-                    "Archived report is missing or failed integrity/size verification. Use authenticated OpenAlgo Reports."
-                )
         transport = self.transport or DiscordREST(config["token"])
         result = transport.edit_private_report(
             claim["application_id"], claim["token"], payload, attachment

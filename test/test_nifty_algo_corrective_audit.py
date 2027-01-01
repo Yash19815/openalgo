@@ -1,7 +1,6 @@
 """Confirmed cross-boundary defects from the corrective audit; offline only."""
 
 from datetime import timedelta
-from json import loads
 
 import pytest
 
@@ -43,10 +42,10 @@ def test_discord_health_reports_actual_runner_fields(store):
     response = command_response(
         store, USER, DiscordSettings.model_validate(configuration()), interaction("health"), NOW
     )
-    result = loads(response["data"]["content"])
-    assert result["runner"]["operational"] is False
-    assert result["runner"]["reason"] == "RUNNER_NOT_ATTACHED"
-    assert result["entry_blocked"] is True
+    text = response["data"]["embeds"][0]["description"]
+    assert "Strategy monitor: Not connected" in text
+    assert "Reason: The strategy monitor is not connected" in text
+    assert "New entries: Blocked" in text
 
 
 @pytest.mark.parametrize(
@@ -102,7 +101,8 @@ def test_discord_health_includes_persisted_risk_holds(store, hold):
     response = command_response(
         store, USER, DiscordSettings.model_validate(configuration()), interaction("health"), NOW
     )
-    assert loads(response["data"]["content"])["entry_blocked"] is (hold is not None)
+    text = response["data"]["embeds"][0]["description"]
+    assert f"New entries: {'Allowed' if hold is None else 'Blocked'}" in text
 
 
 def test_fallback_candidate_cannot_change_signal_option_type(store):

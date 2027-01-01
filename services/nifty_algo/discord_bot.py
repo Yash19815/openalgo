@@ -18,6 +18,13 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from utils.logging import get_logger
 from utils.version import VERSION
 
+from .discord_messages import (
+    AUTO_MODE_HOLDS,
+    position_reply,
+    render,
+    results_reply,
+    status_reply,
+)
 from .models import Model
 from .safe_logging import log_failure
 
@@ -110,9 +117,18 @@ def verify_interaction(public_key, timestamp, signature, raw, now):
         return False
 
 
-def event_projection(event, incident=None):
-    """Small allowlisted projection; arbitrary event payloads never leave OpenAlgo."""
-    kind, data = event.kind, event.payload
+def auto_mode_holds(payload):
+    """The recorded refusal reasons that a trader is told about; the rest is waiting."""
+    reasons = payload.get("reasons")
+    return [code for code in AUTO_MODE_HOLDS if isinstance(reasons, list) and code in reasons]
+
+
+def event_projection(event, incident=None, facts=None):
+    """Small allowlisted projection; arbitrary event payloads never leave OpenAlgo.
+
+    ``facts`` are what the store looked up in the records the event names.
+    """
+    kind, data, facts = event.kind, event.payload, facts or {}
     if not isinstance(data, dict):
         return None
     mode, category, route = "PAPER", "STATUS", "bot-status"
@@ -127,10 +143,12 @@ def event_projection(event, incident=None):
             "incident_id": incident.id,
             "code": incident.code,
             "status": data.get("status", incident.status),
+            "auto_mode_held": facts.get("auto_mode_held"),
         }
     elif kind == "paper_fill_verified":
         category, route = "TRADE", "paper-trades"
         detail = {key: data.get(key) for key in ("order_id", "side", "quantity", "price", "fees")}
+        detail |= {key: facts.get(key) for key in ("contract", "total", "net", "exit_reason")}
     elif kind == "shadow_activity":
         mode, category, route = "SHADOW", "TRADE", "shadow-trades"
         detail = {key: data.get(key) for key in ("shadow_id", "activity", "additive", "net")}
@@ -139,7 +157,11 @@ def event_projection(event, incident=None):
         route = (
             "monthly-summary" if data.get("kind") in ("MONTH_END", "MILESTONE") else "daily-summary"
         )
-        detail = {key: data.get(key) for key in ("report_id", "kind", "period_key")}
+        detail = {
+            "report_id": data.get("report_id"),
+            "report_kind": data.get("kind"),
+            "period_key": data.get("period_key"),
+        }
     elif kind in (
         "PROFIT_LOCK_ACTIVATED",
         "PROFIT_FLOOR_ACTIVATED",
@@ -169,10 +191,24 @@ def event_projection(event, incident=None):
                 "source_time",
             )
         }
+        detail["contract"] = facts.get("contract")
     elif kind == "discord_test":
         detail = {"code": "OPERATOR_TEST"}
     elif kind in ("start", "pause", "stop", "kill-switch", "configuration", "mode_changed"):
-        detail = {"revision": data.get("revision"), "control": kind}
+        source = data.get("source")
+        detail = {
+            "revision": data.get("revision"),
+            "control": kind,
+            "source": source if source in ("user", "auto") else None,
+            "auto_mode_held": facts.get("auto_mode_held"),
+        }
+    elif kind == "auto_mode" and data.get("enabled") is False and data.get("source") == "system":
+        # The trader's own switch needs no message; OpenAlgo turning it off does.
+        category, route = "WARNING", "system-warnings"
+        detail = {"reason": data.get("reason")}
+    elif kind == "auto_start_refused" and auto_mode_holds(data):
+        category, route = "WARNING", "system-warnings"
+        detail = {"reasons": auto_mode_holds(data)}
     elif kind in (
         "data_blocked",
         "reconciliation_blocked",
@@ -201,28 +237,16 @@ def event_projection(event, incident=None):
 
 
 def message_payload(envelope, settings, delivery_id):
-    critical = envelope["severity"] == "CRITICAL"
+    critical = envelope.get("severity") == "CRITICAL"
     ping = critical and envelope.get("kind") in ("safety_incident", "incident_reminder")
     role = settings.critical_role if ping else None
     mentions = {**NO_MENTIONS, "roles": [role] if role else []}
-    # Only projected scalar fields become an embed. No event data become mention syntax.
-    description = "\n".join(
-        f"{key}: {value}"
-        for key, value in envelope.items()
-        if key not in ("schema_version",) and value is not None
-    )[:3500]
     return {
         "content": f"<@&{role}>" if role else "",
         "allowed_mentions": mentions,
         "nonce": str(delivery_id),
         "enforce_nonce": True,
-        "embeds": [
-            {
-                "title": f"NIFTY {envelope['mode']} / {envelope['severity']}",
-                "description": description,
-                "color": 0xD32F2F if critical else 0x1565C0,
-            }
-        ],
+        "embeds": [render(envelope)],
     }
 
 
@@ -446,6 +470,13 @@ def private_response(content):
     }
 
 
+def private_card(embed):
+    return {
+        "type": 4,
+        "data": {"flags": 64, "content": "", "embeds": [embed], "allowed_mentions": NO_MENTIONS},
+    }
+
+
 def command_response(store, user_id, settings, interaction, now):
     """Signed guild interactions still require explicit server-side authorization."""
     member = interaction.get("member") or {}
@@ -461,7 +492,7 @@ def command_response(store, user_id, settings, interaction, now):
         or name not in COMMANDS
         or interaction.get("type") != 2
     ):
-        return private_response("Not authorized or unsupported command.")
+        return private_response("Not authorized, or this command is not available here.")
     if name == "ack":
         options = data.get("options") or []
         value = (
@@ -470,44 +501,35 @@ def command_response(store, user_id, settings, interaction, now):
             else None
         )
         if not isinstance(value, str) or fullmatch(r"[1-9][0-9]{0,9}", value) is None:
-            return private_response("A valid incident ID is required.")
+            return private_response(
+                "Enter the incident number shown in the safety alert, for example 12."
+            )
         return store.discord_acknowledge(
             user_id, int(value), actor, interaction["id"], now, roles=roles
         )
     if name in ("status", "health"):
         state = store.discord_status_snapshot(user_id, now)
-        safety = store.safety_status(user_id)
-        result = {
-            "mode": "PAPER",
-            "state": state["state"],
-            "entry_blocked": safety["entry_blocked"] or state["entry_blocked"],
-            "runner": store.runner_status(user_id, now),
-            "live": "LIVE_NOT_READY",
-        }
-        # Runner internals/configuration never leave through Discord.
-        result["entry_blocked"] = result["entry_blocked"] or not (
-            result["runner"].get("operational") and result["runner"].get("entries_ready")
+        runner = store.runner_status(user_id, now)
+        safety, month = store.safety_status(user_id), state["month"]
+        blocked = (
+            safety["entry_blocked"]
+            or state["entry_blocked"]
+            or not (runner.get("operational") and runner.get("entries_ready"))
         )
-        result["runner"] = (
-            {
-                k: result["runner"].get(k)
-                for k in ("operational", "entries_ready", "reason", "assessed_at", "expires_at")
-            }
-            if isinstance(result["runner"], dict)
-            else None
-        )
-    elif name == "position":
-        result = {
-            "mode": "PAPER",
-            "positions": [
-                {
-                    k: row.get(k)
-                    for k in ("symbol", "quantity", "entry_price", "stop_price", "exit_state")
-                }
-                for row in store.positions(user_id)[:5]
-            ],
-        }
-    elif name in ("today", "month"):
+        holds = [
+            code
+            for code, held in (
+                ("SAFETY_INTERLOCK", safety["entry_blocked"]),
+                ("MONTHLY_LOSS_LOCK", month["loss_locked"]),
+                ("MONTHLY_PROFIT_LOCK", month["profit_locked"]),
+            )
+            if held
+        ]
+        # Runner internals and configuration never leave through Discord.
+        return private_card(status_reply(name, state["state"], blocked, runner, holds, now))
+    if name == "position":
+        return private_card(position_reply(store.positions(user_id)[:5], now))
+    if name in ("today", "month"):
         from datetime import time, timedelta
         from zoneinfo import ZoneInfo
 
@@ -517,21 +539,10 @@ def command_response(store, user_id, settings, interaction, now):
         snapshot = store.analytics_snapshot(
             user_id, start, max(start + timedelta(microseconds=1), now), limit=1
         )
-        result = {
-            "mode": "PAPER",
-            "period": name,
-            "metrics": {
-                key: snapshot["metrics"][key]
-                for key in ("total_gross", "total_net", "costs", "trades", "wins", "losses")
-            },
-            "risk": store.discord_status_snapshot(user_id, now)["month"],
-            "unrealized": "UNAVAILABLE",
-            "live": "UNAVAILABLE",
-        }
-    else:
-        options = data.get("options") or []
-        period = options[0].get("name") if len(options) == 1 else None
-        if period not in ("daily", "monthly"):
-            return private_response("Choose daily or monthly.")
-        return store.defer_discord_report(user_id, settings, interaction, period, now)
-    return private_response(dumps(result, default=str, separators=(",", ":")))
+        month = store.discord_status_snapshot(user_id, now)["month"]
+        return private_card(results_reply(name, snapshot["metrics"], month, now))
+    options = data.get("options") or []
+    period = options[0].get("name") if len(options) == 1 else None
+    if period not in ("daily", "monthly"):
+        return private_response("Choose the daily or the monthly report.")
+    return store.defer_discord_report(user_id, settings, interaction, period, now)
