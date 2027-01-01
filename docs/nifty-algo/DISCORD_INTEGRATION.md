@@ -74,6 +74,19 @@ Sandbox | 1 Jan, 9:35 AM
 `services/nifty_algo/discord_messages.py` holds all the wording. Messages queued in the
 older format use it too.
 
+## New entries in `/status` and `/health`
+
+- **On. Next check after the current 5-minute candle closes.** The strategy is running and
+  nothing is wrong. OpenAlgo checks for a trade once per 5-minute candle.
+- **On.** The same, just after a check passed.
+- **Open from** a time, or **Closed for today.** The strategy is running, but the time is
+  outside the saved entry window. An early market close is counted.
+- **Blocked**, with the reason. The strategy is paused or stopped, a limit or safety alert
+  holds entries, the day's entry is already made, the market is closed for the day, the
+  monitor is not connected, or market data, history or the put-call ratio is missing.
+
+These replies only describe. Whether a trade may open is decided by the strategy as before.
+
 ## Which events are sent
 
 - **Discord turned on for the first time:** messages begin with the next event. Earlier

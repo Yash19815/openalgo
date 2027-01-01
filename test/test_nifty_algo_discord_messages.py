@@ -8,18 +8,23 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import delete
 
 from database.nifty_algo_db import (
+    NiftyAccount,
     NiftyAutoMode,
+    NiftyCooldown,
     NiftyMonth,
     NiftyOrder,
     NiftyPosition,
     NiftyProtection,
     NiftyReport,
+    NiftyRunnerLease,
     NiftySafetyIncident,
     NiftyState,
     NiftyTrade,
 )
+from services.nifty_algo.calendar import IST
 from services.nifty_algo.discord_bot import (
     DiscordSettings,
     command_response,
@@ -29,6 +34,7 @@ from services.nifty_algo.discord_bot import (
 from services.nifty_algo.discord_messages import contract_name, rupees, when
 from services.nifty_algo.notification_worker import NotificationWorker
 from services.nifty_algo.report_labels import LABELS
+from test.nifty_calendar_helpers import seed_approved_nfo_calendar, seed_market_timing
 from test.test_nifty_algo_discord import configuration, configured, critical, interaction
 from test.test_nifty_algo_paper_executor import USER
 from test.test_nifty_algo_safety_center import client as client
@@ -909,7 +915,6 @@ def test_another_users_order_is_never_looked_up(store):
 
 
 def test_real_executor_fills_match_the_ledger(store):
-    from test.nifty_calendar_helpers import seed_market_timing
     from test.test_nifty_algo_analytics_integration import round_trip
     from test.test_nifty_algo_paper_executor import NOW
 
@@ -1021,63 +1026,290 @@ def answer(*args, **kwargs):
     return text
 
 
+OPEN = datetime(2027, 1, 1, 5, 30, tzinfo=UTC)  # 11:00 AM IST, inside the entry window
+WAITING = "AWAITING_NEXT_COMPLETED_ENTRY_BAR"
+ON = "On. Next check after the current 5-minute candle closes."
+
+
+def trading(store, *, at=OPEN, state="RUNNING", holidays=(), settings=None, **lease):
+    """A strategy on a trading day whose monitor was last ready a few minutes ago."""
+    seed_market_timing()
+    configured(store)
+    store.account(USER, at)
+    seed_approved_nfo_calendar(store, USER, 2027, holidays)
+    with store.sessions.begin() as db:
+        row = db.get(NiftyState, USER)
+        row.state = state
+        row.configuration = {**row.configuration, **(settings or {})}
+        configuration_id = row.configuration_id
+    payload = {
+        "entries_ready": False,
+        "reason": WAITING,
+        "waiting_for": None,
+        "started_at": at.isoformat(),
+        "last_boundary": 6001234,
+        "configuration_id": configuration_id,
+        "assessed_at": (at - timedelta(minutes=3)).isoformat(),
+    }
+    store.claim_runner(USER, "private-owner", at, payload={**payload, **lease})
+
+
+def entries(store, at=OPEN, name="status"):
+    """The "New entries" line of a reply, and every reason under it."""
+    lines = answer(store, name, at=at)[1].split("\n")
+    (line,) = [line for line in lines if line.startswith("New entries: ")]
+    reasons = [line.removeprefix("Reason: ") for line in lines if line.startswith("Reason: ")]
+    return line.removeprefix("New entries: "), reasons
+
+
 @pytest.mark.parametrize(
     ("name", "title"), [("status", "Strategy status"), ("health", "Strategy health")]
 )
 def test_status_and_health_replies(store, name, title):
-    configured(store)
-    assert answer(store, name) == (
+    trading(store)
+    assert answer(store, name, at=OPEN) == (
         title,
-        "Strategy: Paused\nNew entries: Blocked\nStrategy monitor: Not connected\n"
-        "Reason: The strategy monitor is not connected",
-        SANDBOX,
-    )
-    state = store.read(USER)
-    store.account(USER, AT)
-    with store.sessions.begin() as db:
-        db.get(NiftyState, USER).state = "RUNNING"
-    lease = {
-        "entries_ready": True,
-        "configuration_id": state["configuration_id"],
-        "assessed_at": AT.isoformat(),
-        "reason": None,
-    }
-    store.claim_runner(USER, "owner", AT, payload=lease)
-    assert answer(store, name) == (
-        title,
-        "Strategy: Running\nNew entries: Allowed\nStrategy monitor: Connected\n"
-        "Last check: 1 Jan, 9:35 AM",
-        SANDBOX,
+        f"Strategy: Running\nNew entries: {ON}\nStrategy monitor: Connected\n"
+        "Last check: 1 Jan, 10:57 AM",
+        "Sandbox | 1 Jan, 11:00 AM",
     )
 
 
-def test_status_lists_every_known_reason_in_words(store):
-    configured(store)
-    store.raise_safety_incident(
-        USER, "feed", mode="PAPER", code="STALE_DATA", severity="CRITICAL", now=AT
-    )
-    with store.sessions.begin() as db:
-        db.add(
-            NiftyMonth(
-                user_id=USER,
-                month="2027-01",
-                created_at=AT,
-                updated_at=AT,
-                loss_locked_at=AT,
-                profit_locked_at=AT,
-            )
-        )
+def test_entries_are_on_right_after_a_passed_check(store):
+    trading(store, entries_ready=True, reason=None, assessed_at=OPEN.isoformat())
+    assert entries(store) == ("On", [])
+
+
+@pytest.mark.parametrize(
+    ("problem", "words"),
+    [
+        (
+            "DATA_PIPELINE_UNAVAILABLE",
+            "Market data is unavailable. Check your broker connection and market feed, then wait "
+            "for the next assessment.",
+        ),
+        ("HISTORY_TEMPORARILY_UNAVAILABLE", "Price history not available yet"),
+        ("WARMUP_REQUIRED", "Not enough completed candles yet"),
+        (
+            "PCR_QUOTES_UNAVAILABLE",
+            "Your broker did not return the option quotes. Check that you are logged in to your "
+            "broker. The reading is tried again automatically.",
+        ),
+        ("R-PCR", "Put-call ratio"),
+    ],
+)
+@pytest.mark.parametrize("reason", [WAITING, "R-PCR: PCR_STALE; R-ADX"])
+def test_a_real_problem_is_told_instead_of_the_wait(store, reason, problem, words):
+    trading(store, reason=reason, waiting_for=problem)
+    assert entries(store) == ("Blocked", [words])
+
+
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [
+        ("COMPLETED_CANDLE_TEMPORARILY_UNAVAILABLE", ["Latest completed candle not available yet"]),
+        ("R-ADX, NEW_CODE", ["ADX trend strength", "New code"]),
+        ("R-ADX; NEW_CODE", ["ADX trend strength", "New code"]),
+        (None, ["Not checked yet"]),
+    ],
+)
+def test_a_check_that_did_not_finish_blocks_entries(store, reason, words):
+    trading(store, reason=reason)
+    assert entries(store) == ("Blocked", words)
+
+
+def test_a_ready_check_that_has_aged_is_not_called_on(store):
+    trading(store, entries_ready=True, reason=None)
+    assert entries(store) == ("Blocked", ["The last readiness check is too old"])
+
+
+IST_DAY = datetime(2026, 12, 31, 18, 30, tzinfo=UTC)  # midnight IST on 1 January
+
+
+@pytest.mark.parametrize(
+    ("clock", "settings", "line"),
+    [
+        ((9, 0), {}, "Open from 10:30 AM"),
+        ((10, 29), {}, "Open from 10:30 AM"),
+        ((10, 30), {}, ON),
+        ((14, 44), {}, ON),
+        ((14, 45), {}, "Closed for today"),
+        ((20, 0), {}, "Closed for today"),
+        ((11, 0), {"entry_after": "11:15:00"}, "Open from 11:15 AM"),
+        ((12, 59), {"entry_after": "11:15:00", "entry_before": "13:00:00"}, ON),
+        ((13, 0), {"entry_before": "13:00:00"}, "Closed for today"),
+    ],
+)
+@pytest.mark.parametrize("problem", [None, "DATA_PIPELINE_UNAVAILABLE"])
+def test_the_saved_entry_window_is_told(store, clock, settings, line, problem):
+    at = IST_DAY + timedelta(hours=clock[0], minutes=clock[1])
+    trading(store, at=at, settings=settings, waiting_for=problem)
+    if problem and line == ON:
+        assert entries(store, at)[0] == "Blocked"
+    else:
+        assert entries(store, at) == (line, [])
+
+
+@pytest.mark.parametrize(("close", "line"), [(12, "Closed for today"), (15, ON)])
+def test_a_shortened_session_closes_entries_earlier(store, monkeypatch, close, line):
+    trading(store)
+    at = IST_DAY + timedelta(hours=11, minutes=56)
     store.claim_runner(
-        USER, "owner", AT, payload={"entries_ready": False, "reason": "R-ADX, NEW_CODE"}
+        USER, "private-owner", at, payload={"entries_ready": False, "reason": WAITING}
     )
-    assert answer(store, "status")[1] == (
-        "Strategy: Paused\nNew entries: Blocked\nStrategy monitor: Connected\n"
-        "Reason: Entries held by an open safety incident\n"
-        "Reason: Monthly loss limit reached\n"
-        "Reason: Monthly profit target reached\n"
-        "Reason: ADX trend strength\n"
-        "Reason: New code"
+    day = IST_DAY.astimezone(IST)
+    window = (day + timedelta(hours=9, minutes=15), day + timedelta(hours=close))
+    monkeypatch.setattr(
+        "services.nifty_algo.discord_bot.nifty_session",
+        lambda *args, **kwargs: {"status": "TRADING", "window": window},
     )
+    assert entries(store, at) == (line, [])
+
+
+@pytest.mark.parametrize("hour", [5, 11, 20])
+def test_a_holiday_is_blocked_whatever_the_time(store, hour):
+    at = IST_DAY + timedelta(hours=hour)
+    trading(store, at=at, holidays=[{"date": "2027-01-01", "name": "Test holiday"}])
+    assert entries(store, at) == ("Blocked", ["The market is closed for a holiday"])
+
+
+def test_a_weekend_is_blocked(store):
+    at = OPEN + timedelta(days=1)
+    trading(store, at=at)
+    assert entries(store, at) == ("Blocked", ["The market is closed for the weekend"])
+
+
+@pytest.mark.parametrize(
+    ("state", "words"),
+    [
+        ("PAUSED", "New entries are paused"),
+        ("STOPPED", "Strategy stopped"),
+        ("KILLED", "Kill switch activated"),
+    ],
+)
+@pytest.mark.parametrize("hour", [9, 11, 20])
+def test_a_strategy_that_is_not_running_is_blocked(store, state, words, hour):
+    at = IST_DAY + timedelta(hours=hour)
+    trading(store, at=at, state=state)
+    assert entries(store, at) == ("Blocked", [words])
+
+
+@pytest.mark.parametrize(
+    ("hold", "words"),
+    [
+        ("killed", "Kill switch activated"),
+        ("daily", "New entries locked for the day"),
+        ("cooldown", "Loss cooldown active for this session"),
+        ("unresolved", "Loss cooldown date not yet resolved"),
+        ("loss", "Monthly loss limit reached"),
+        ("profit", "Monthly profit target reached"),
+        ("incident", "Entries held by an open safety incident"),
+        ("account", "Account balance needs to be reconciled"),
+    ],
+)
+@pytest.mark.parametrize("ready", [True, False])
+def test_every_hold_blocks_with_its_reason(store, hold, words, ready):
+    lease = {"entries_ready": True, "reason": None, "assessed_at": OPEN.isoformat()}
+    trading(store, **(lease if ready else {}))
+    with store.sessions.begin() as db:
+        if hold == "killed":
+            db.get(NiftyState, USER).killed = 1
+        elif hold == "daily":
+            db.get(NiftyState, USER).daily_locked = 1
+        elif hold == "account":
+            db.get(NiftyAccount, USER).reconciled = 0
+        elif hold in ("cooldown", "unresolved"):
+            db.add(
+                NiftyCooldown(
+                    user_id=USER,
+                    loss_session="2026-12-31",
+                    cooldown_session="2027-01-01" if hold == "cooldown" else None,
+                    loss_event_id=1,
+                    entry_order_id="prior-entry",
+                    realized_net=-1,
+                    created_at=AT,
+                    updated_at=AT,
+                )
+            )
+        elif hold in ("loss", "profit"):
+            db.add(
+                NiftyMonth(
+                    user_id=USER,
+                    month="2027-01",
+                    created_at=AT,
+                    updated_at=AT,
+                    **{f"{hold}_locked_at": AT},
+                )
+            )
+        elif hold == "incident":
+            db.add(
+                NiftySafetyIncident(
+                    user_id=USER,
+                    incident_key="feed",
+                    mode="PAPER",
+                    code="STALE_DATA",
+                    severity="CRITICAL",
+                    status="OPEN",
+                    created_at=AT,
+                )
+            )
+    assert entries(store) == ("Blocked", [words])
+
+
+def test_a_monitor_that_is_not_connected_blocks_entries(store):
+    trading(store)
+    later = OPEN + timedelta(hours=1)
+    assert entries(store, later) == ("Blocked", ["The strategy monitor lost its connection"])
+    with store.sessions.begin() as db:
+        db.execute(delete(NiftyRunnerLease))
+    assert entries(store) == ("Blocked", ["The strategy monitor is not connected"])
+
+
+def test_the_days_entry_already_made_is_not_called_on(store):
+    trading(store)
+    with store.sessions.begin() as db:
+        db.get(NiftyAccount, USER).daily_entries = 1
+    assert entries(store) == ("Blocked", ["Session entry allowance already used"])
+    with store.sessions.begin() as db:
+        db.get(NiftyAccount, USER).day = "2026-12-31"  # Not rolled over yet today.
+    assert entries(store) == (ON, [])
+
+
+def test_settings_that_cannot_be_read_block_entries(store):
+    trading(store)
+    with store.sessions.begin() as db:
+        row = db.get(NiftyState, USER)
+        row.configuration = {**row.configuration, "entry_after": "not a time"}
+    assert entries(store) == ("Blocked", ["The saved settings need to be updated"])
+
+
+def test_a_new_installation_is_blocked_with_every_reason(store):
+    configured(store)
+    with store.sessions.begin() as db:
+        db.execute(delete(NiftyState))
+    assert entries(store) == (
+        "Blocked",
+        [
+            "Strategy not set up",
+            "Account balance needs to be reconciled",
+            "The strategy monitor is not connected",
+        ],
+    )
+
+
+@pytest.mark.parametrize("name", ["status", "health"])
+def test_only_the_reason_text_of_the_monitor_is_sent(store, name):
+    trading(store, waiting_for="R-PCR")
+    sent = dumps(ask(store, name, at=OPEN))
+    for private in ("private-owner", "6001234", store.read(USER)["configuration_id"], "expires"):
+        assert private not in sent
+
+
+def test_a_status_reply_writes_nothing(store):
+    trading(store)
+    before = store.read(USER), store.events(USER), store.runner_status(USER, OPEN)
+    entries(store)
+    assert (store.read(USER), store.events(USER), store.runner_status(USER, OPEN)) == before
 
 
 def test_position_reply(store):

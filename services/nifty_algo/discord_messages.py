@@ -184,14 +184,19 @@ def moment(value):
         return None
 
 
+def clock(at):
+    """A time in IST as "9:35 AM"."""
+    at = at.astimezone(IST)
+    return f"{at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
+
+
 def when(value):
     """9:35 AM on 1 January in IST as "1 Jan, 9:35 AM"."""
     at = moment(value)
     if at is None:
         return None
     at = at.astimezone(IST)
-    clock = f"{at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
-    return f"{at.day} {MONTHS[at.month - 1]}, {clock}"
+    return f"{at.day} {MONTHS[at.month - 1]}, {clock(at)}"
 
 
 def contract_name(symbol):
@@ -542,13 +547,10 @@ def render(envelope):
 # Command replies -------------------------------------------------------------
 
 
-def status_reply(name, state, blocked, runner, holds, now):
-    reasons = list(holds)
-    if blocked and isinstance(runner.get("reason"), str):
-        reasons += runner["reason"].split(", ")
+def status_reply(name, state, entries, reasons, runner, now):
     lines = [
         _line("Strategy", words(state)),
-        _line("New entries", "Blocked" if blocked else "Allowed"),
+        _line("New entries", entries),
         _line("Strategy monitor", "Connected" if runner.get("operational") else "Not connected"),
         *dict.fromkeys(_line("Reason", words(code, reason_label)) for code in reasons),
         _line("Last check", when(runner.get("assessed_at"))),

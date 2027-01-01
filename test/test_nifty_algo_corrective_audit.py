@@ -6,6 +6,7 @@ import pytest
 
 from services.nifty_algo.discord_bot import DiscordSettings, command_response
 from services.nifty_algo.paper_executor import OrderRefused
+from test.nifty_calendar_helpers import seed_nifty_calendar_dependencies
 from test.test_nifty_algo_discord import configuration, interaction
 from test.test_nifty_algo_paper_executor import (
     NOW,
@@ -55,6 +56,7 @@ def test_discord_health_includes_persisted_risk_holds(store, hold):
     from database.nifty_algo_db import NiftyAccount, NiftyCooldown, NiftyMonth, NiftyState
 
     running(store)
+    seed_nifty_calendar_dependencies(store, USER, NOW.year)
     store.account(USER, NOW)
     state = store.read(USER)
     store.claim_runner(
@@ -102,7 +104,7 @@ def test_discord_health_includes_persisted_risk_holds(store, hold):
         store, USER, DiscordSettings.model_validate(configuration()), interaction("health"), NOW
     )
     text = response["data"]["embeds"][0]["description"]
-    assert f"New entries: {'Allowed' if hold is None else 'Blocked'}" in text
+    assert f"New entries: {'On' if hold is None else 'Blocked'}\n" in text
 
 
 def test_fallback_candidate_cannot_change_signal_option_type(store):

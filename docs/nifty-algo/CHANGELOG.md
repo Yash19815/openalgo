@@ -13,6 +13,9 @@ limits and category preferences are unchanged. No schema change.
 - The projection allowlist gains `contract`, `total`, `net`, `exit_reason`, `source`,
   `auto_mode_held`, `reason`, `reasons` and `report_kind`. They are looked up from the
   recorded order and trade. `total` is the recorded price times the recorded quantity.
+- `/status` and `/health` describe new entries as on, open from a time, closed for today or
+  blocked with a reason. A monitor that only waits for the next candle counts as on. The
+  readiness rule, the API and the page are unchanged.
 - `/month` no longer returns the configured profit target.
 
 ### Added

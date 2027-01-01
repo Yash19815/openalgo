@@ -109,36 +109,39 @@ class NotificationStore(NotificationOperations):
 
         from database.nifty_algo_db import NiftyAccount, NiftyMonth, NiftyState, _month_key
 
+        today = now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
         with self.sessions() as db:
             state = db.get(NiftyState, user_id)
             month = db.get(NiftyMonth, (user_id, _month_key(now)))
             account = db.get(NiftyAccount, user_id)
-            cooldown = self._cooldown_reasons(
-                db, user_id, now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
-            )
+            locks = {
+                "loss_locked": month is not None and month.loss_locked_at is not None,
+                "profit_locked": month is not None and month.profit_locked_at is not None,
+            }
+            holds = [
+                ("STRATEGY_NOT_SET_UP", state is None),
+                ("KILL_SWITCH", state is not None and (state.killed or state.state == "KILLED")),
+                ("DAILY_LOCKOUT", state is not None and state.daily_locked),
+                ("MONTHLY_LOSS_LOCK", locks["loss_locked"]),
+                ("MONTHLY_PROFIT_LOCK", locks["profit_locked"]),
+                *((code, True) for code in self._cooldown_reasons(db, user_id, today)),
+                ("RECONCILIATION_REQUIRED", account is None or not account.reconciled),
+                ("STRATEGY_STOPPED", state is not None and state.state == "STOPPED"),
+                (
+                    "ENTRIES_PAUSED",
+                    state is not None and state.state not in ("RUNNING", "STOPPED", "KILLED"),
+                ),
+            ]
             return {
                 "state": state.state if state is not None else "UNAVAILABLE",
-                "entry_blocked": bool(
-                    state is None
-                    or state.state != "RUNNING"
-                    or state.killed
-                    or state.daily_locked
-                    or account is None
-                    or not account.reconciled
-                    or cooldown
-                    or (
-                        month is not None
-                        and (month.loss_locked_at is not None or month.profit_locked_at is not None)
-                    )
+                # What blocks entries whatever the time and the market data.
+                "holds": [code for code, held in holds if held],
+                # Read here only: neither leaves through Discord.
+                "configuration": state.configuration if state is not None else None,
+                "entries_today": (
+                    account.daily_entries if account is not None and account.day == today else 0
                 ),
-                "month": {
-                    "realized_net": str(month.realized_net) if month else "0",
-                    "loss_locked": month is not None and month.loss_locked_at is not None,
-                    "profit_locked": month is not None and month.profit_locked_at is not None,
-                    "profit_target": (state.configuration or {}).get("monthly_profit_target")
-                    if state
-                    else None,
-                },
+                "month": locks,
             }
 
     def discord_configuration(self, user_id, *, secrets=False):

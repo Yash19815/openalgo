@@ -29,6 +29,9 @@ fix, live in [docs/releases](releases/).
   waiting. If Discord or OpenAlgo is down for over an hour, those messages are not sent
   later; look in NIFTY Algo for what you missed.
 - **Fixed: daily and monthly report messages arrived without the PDF.** It is attached now.
+- **`/status` and `/health` no longer say "Blocked" between two normal checks.** They say
+  "On", "Open from 10:30 AM" or "Closed for today", using your saved entry times, and
+  "Blocked" only with a real reason.
 - **Command replies use the same style.** `/month` no longer shows your profit target,
   because settings values do not leave OpenAlgo. If you read these messages with a program
   of your own, it must be changed.

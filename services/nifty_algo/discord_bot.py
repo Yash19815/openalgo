@@ -8,7 +8,7 @@ separate notification worker or explicit authenticated setup controls.
 import math
 from datetime import UTC, datetime
 from json import dumps
-from re import fullmatch
+from re import fullmatch, split
 from urllib.parse import quote as quote_path
 
 from cryptography.exceptions import InvalidSignature
@@ -18,8 +18,11 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from utils.logging import get_logger
 from utils.version import VERSION
 
+from .calendar import nifty_session
+from .config import StrategyConfig
 from .discord_messages import (
     AUTO_MODE_HOLDS,
+    clock,
     position_reply,
     render,
     results_reply,
@@ -27,6 +30,7 @@ from .discord_messages import (
 )
 from .models import Model
 from .safe_logging import log_failure
+from .session_policy import entry_cutoff
 
 logger = get_logger(__name__)
 
@@ -477,6 +481,46 @@ def private_card(embed):
     }
 
 
+def entry_status(store, user_id, state, runner, now):
+    """What /status and /health say about new entries, and the codes of what blocks them.
+
+    This only describes. Whether an entry may be made is decided at admission.
+    """
+    holds = ["SAFETY_INTERLOCK"] if store.safety_status(user_id)["entry_blocked"] else []
+    holds += state["holds"]
+    reason = runner.get("reason")
+    if not runner.get("operational"):
+        # An expired lease still holds the last thing its monitor was doing.
+        holds.append(
+            reason if str(reason).startswith("RUNNER_") else "RUNNER_LEASE_LOST",
+        )
+    if holds:
+        return "Blocked", holds
+    try:
+        config = StrategyConfig.model_validate(state["configuration"])
+    except ValueError:
+        return "Blocked", ["CONFIGURATION_INCOMPATIBLE"]
+    session = nifty_session(user_id, now, store=store)
+    if session["status"] != "TRADING":
+        return "Blocked", [session["status"]]
+    opens, closes = session["window"]
+    opens = max(opens, datetime.combine(opens.date(), config.entry_after, opens.tzinfo))
+    cutoff = entry_cutoff(now, config, closes)
+    if now >= cutoff or opens >= cutoff:
+        return "Closed for today", []
+    if now < opens:
+        return f"Open from {clock(opens)}", []
+    if state["entries_today"] >= config.max_daily_entries:
+        return "Blocked", ["DAILY_ENTRY_LIMIT"]
+    if runner.get("entries_ready"):
+        return "On", []
+    # The monitor's own reason moves on to waiting for a candle while a problem lasts.
+    problem = runner.get("waiting_for") or reason or "NOT_ASSESSED"
+    if problem == "AWAITING_NEXT_COMPLETED_ENTRY_BAR":
+        return "On. Next check after the current 5-minute candle closes.", []
+    return "Blocked", split(r"[,;] ", str(problem))
+
+
 def command_response(store, user_id, settings, interaction, now):
     """Signed guild interactions still require explicit server-side authorization."""
     member = interaction.get("member") or {}
@@ -510,23 +554,9 @@ def command_response(store, user_id, settings, interaction, now):
     if name in ("status", "health"):
         state = store.discord_status_snapshot(user_id, now)
         runner = store.runner_status(user_id, now)
-        safety, month = store.safety_status(user_id), state["month"]
-        blocked = (
-            safety["entry_blocked"]
-            or state["entry_blocked"]
-            or not (runner.get("operational") and runner.get("entries_ready"))
-        )
-        holds = [
-            code
-            for code, held in (
-                ("SAFETY_INTERLOCK", safety["entry_blocked"]),
-                ("MONTHLY_LOSS_LOCK", month["loss_locked"]),
-                ("MONTHLY_PROFIT_LOCK", month["profit_locked"]),
-            )
-            if held
-        ]
-        # Runner internals and configuration never leave through Discord.
-        return private_card(status_reply(name, state["state"], blocked, runner, holds, now))
+        entries, reasons = entry_status(store, user_id, state, runner, now)
+        # Of the runner, only these reasons and the last check time leave through Discord.
+        return private_card(status_reply(name, state["state"], entries, reasons, runner, now))
     if name == "position":
         return private_card(position_reply(store.positions(user_id)[:5], now))
     if name in ("today", "month"):
