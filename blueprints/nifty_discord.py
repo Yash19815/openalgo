@@ -221,7 +221,7 @@ def register_discord_routes(bp):
         if interaction.get("type") == 1:
             return jsonify(type=1)
         if not configuration["configuration"]["enabled"]:
-            return jsonify(private_response("Discord monitoring is disabled."))
+            return jsonify(private_response("Discord messages are turned off in OpenAlgo."))
         try:
             response = command_response(
                 store(),
@@ -233,7 +233,8 @@ def register_discord_routes(bp):
         except Exception as error:
             log_failure(logger, "NIFTY Discord interaction", error)
             response = private_response(
-                "Verified information unavailable. Check OpenAlgo; trading state is unchanged."
+                "This information is not available right now. Check OpenAlgo. "
+                "Your trading was not changed."
             )
         return jsonify(response)
 

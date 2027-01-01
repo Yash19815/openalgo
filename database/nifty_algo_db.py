@@ -2003,6 +2003,7 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
                 row.status, row.updated_at = "AMBIGUOUS", now
                 self._notification_fallback(db, row, now)
             db.flush()
+            self._expire_stale_notifications(db, user_id, now)
             settings = db.get(NiftyDiscordSettings, user_id)
             rate_limited = bool(
                 settings is not None

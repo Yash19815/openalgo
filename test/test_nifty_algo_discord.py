@@ -258,7 +258,8 @@ def test_commands_never_expose_trading_actions_and_ack_changes_only_incident(sto
     response = command_response(
         store, USER, DiscordSettings.model_validate(configuration()), request, NOW
     )
-    assert "ACKNOWLEDGED" in response["data"]["content"]
+    assert response["data"]["embeds"][0]["title"] == "Safety alert acknowledged"
+    assert store.safety_status(USER)["incidents"][0]["status"] == "ACKNOWLEDGED"
     assert store.read(USER) == before
     assert {item["name"] for item in command_definitions()} == {
         "status",

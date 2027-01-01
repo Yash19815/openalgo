@@ -160,8 +160,11 @@ class NotificationOperations:
             NiftyNotificationDigest,
             NiftyOpportunity,
             NiftyResearchNotificationSeen,
+            _instant,
         )
+        from database.nifty_notifications import STALE_AFTER
 
+        now = self._notification_time(now)
         with self.sessions.begin() as db:
             self._lock(db, user_id)
             config = db.get(NiftyDiscordSettings, user_id)
@@ -197,6 +200,7 @@ class NotificationOperations:
                             .where(
                                 NiftyEvent.user_id == user_id,
                                 NiftyEvent.id > cursor.cursor,
+                                NiftyEvent.created_at >= now - STALE_AFTER,
                                 NiftyEvent.kind.in_(
                                     ("trailing_stop_updated", "TRAILING_STOP_UPDATED")
                                 ),
@@ -213,11 +217,18 @@ class NotificationOperations:
                         )
                     )
                     details = [
-                        {"token": r.payload.get("token"), "stop_price": r.payload.get("stop_price")}
+                        {
+                            "token": r.payload.get("token"),
+                            "contract": self._token_contract(
+                                db, user_id, r.payload.get("token"), r
+                            ),
+                            "stop_price": r.payload.get("stop_price"),
+                        }
                         for r in rows[-10:]
                     ]
                     if not rows:
                         continue
+                    newest = rows[-1].created_at
                     cursor.cursor = rows[-1].id
                     event_id = rows[-1].id
                 else:
@@ -235,6 +246,7 @@ class NotificationOperations:
                             .where(
                                 NiftyOpportunity.user_id == user_id,
                                 NiftyOpportunity.status == "CLOSED",
+                                NiftyOpportunity.closed_at >= now - STALE_AFTER,
                                 NiftyResearchNotificationSeen.opportunity_id.is_(None),
                             )
                             .order_by(NiftyOpportunity.closed_at, NiftyOpportunity.opportunity_id)
@@ -257,6 +269,7 @@ class NotificationOperations:
                                 user_id=user_id, opportunity_id=row.opportunity_id
                             )
                         )
+                    newest = rows[-1].closed_at
                     cursor.cursor += 1
                     event_id = -cursor.cursor
                 cursor.next_at = now + timedelta(seconds=60)
@@ -268,11 +281,12 @@ class NotificationOperations:
                         event_id=event_id,
                         destination=destination,
                         envelope={
-                            "schema_version": 1,
+                            # Version 2: the time is that of the newest event in the digest.
+                            "schema_version": 2,
                             "mode": "PAPER" if kind == "TRAIL" else "RESEARCH",
                             "severity": severity,
                             "kind": kind.lower() + "_digest",
-                            "occurred_at": now.isoformat(),
+                            "occurred_at": _instant(newest),
                             "events": len(rows),
                             "details": details,
                             "additive_to_paper": False,
@@ -300,12 +314,12 @@ class NotificationOperations:
         token = interaction.get("token")
         if not snowflake(interaction.get("id")) or not valid_interaction_token(token):
             return private_response(
-                "Private report continuation is unavailable. Use authenticated OpenAlgo Reports."
+                "The report could not be sent here. Open Reports in NIFTY Algo on OpenAlgo."
             )
         limit = interaction.get("attachment_size_limit", 0)
         if type(limit) is not int or not 0 <= limit <= 100 * 1024 * 1024:
             return private_response(
-                "Invalid attachment allowance. Use authenticated OpenAlgo Reports."
+                "The report could not be sent here. Open Reports in NIFTY Algo on OpenAlgo."
             )
         try:
             permission = int(interaction.get("app_permissions", "0"))
@@ -328,7 +342,7 @@ class NotificationOperations:
             )
             if count >= 5000:
                 return private_response(
-                    "Private report audit quota reached. Use authenticated OpenAlgo Reports."
+                    "No more reports can be sent here. Open Reports in NIFTY Algo on OpenAlgo."
                 )
             report_id = db.scalar(
                 select(NiftyReport.id)

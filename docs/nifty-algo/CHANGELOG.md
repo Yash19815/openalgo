@@ -1,5 +1,38 @@
 # NIFTY ALGO changelog
 
+## Discord messages — 2027-01-01 (unreleased)
+
+Trading behaviour, the strategy version, saved events, channel routing, retries, rate
+limits and category preferences are unchanged. No schema change.
+
+### Changed
+
+- `services/nifty_algo/discord_messages.py` renders every message and command reply: a
+  plain title, short lines and a footer with "Sandbox" (or "Research only, no trade
+  placed") and the IST time. It performs no I/O. Codes use `report_labels.py`.
+- The projection allowlist gains `contract`, `total`, `net`, `exit_reason`, `source`,
+  `auto_mode_held`, `reason`, `reasons` and `report_kind`. They are looked up from the
+  recorded order and trade. `total` is the recorded price times the recorded quantity.
+- `/status` and `/health` describe new entries as on, open from a time, closed for today or
+  blocked with a reason. A monitor that only waits for the next candle counts as on. The
+  readiness rule, the API and the page are unchanged.
+- `/month` no longer returns the configured profit target.
+
+### Added
+
+- Warnings for `auto_mode` turned off by OpenAlgo and for `auto_start_refused` because of
+  `KILL_SWITCH`, `DAILY_LOCKOUT` or `SAFETY_INTERLOCK`. The same cause is told once until
+  the strategy starts.
+- The final delivery status `EXPIRED`.
+
+### Fixed
+
+- Enabling Discord moves every checkpoint to the newest record, so history is not sent.
+- A queued message about an event more than one hour old is expired, not sent. Critical
+  alerts, reports, open incidents and a manual "Send again" are exempt.
+- Report messages are sent with their PDF. The report's own kind replaced the message
+  kind in the envelope, so the worker never attached the file.
+
 ## Auto mode — 2026-12-31 (unreleased)
 
 The server can start entries and stop the strategy by itself on each trading day. Off

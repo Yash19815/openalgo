@@ -6,17 +6,25 @@ uncertain-outcome behavior.
 """
 
 from datetime import UTC, timedelta
+from decimal import Decimal
 
 from pydantic import ValidationError
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, insert, literal, or_, select, update
 
 from database.nifty_notification_ops import NotificationOperations
 from services.nifty_algo.discord_bot import (
     DiscordSettings,
+    auto_mode_holds,
     event_projection,
+    private_card,
     private_response,
     snowflake,
 )
+from services.nifty_algo.discord_messages import acknowledgement_reply, moment
+
+#: A queued message about an older event is not sent, except a critical alert,
+#: a report or a safety incident that is still open.
+STALE_AFTER = timedelta(hours=1)
 
 
 class NotificationStore(NotificationOperations):
@@ -26,6 +34,7 @@ class NotificationStore(NotificationOperations):
             NiftyNotificationDelivery,
             NiftyShadowEvent,
             NiftyShadowNotificationCursor,
+            _instant,
         )
 
         now = self._notification_time(now)
@@ -54,6 +63,7 @@ class NotificationStore(NotificationOperations):
                 .where(
                     NiftyShadowEvent.user_id == user_id,
                     NiftyShadowEvent.id > (cursor.event_id if cursor else 0),
+                    NiftyShadowEvent.created_at >= now - STALE_AFTER,
                 )
                 .order_by(NiftyShadowEvent.id)
                 .limit(50)
@@ -66,12 +76,13 @@ class NotificationStore(NotificationOperations):
             cursor.event_id, cursor.next_at = events[-1].id, now + timedelta(seconds=60)
             if config.configuration.get("preferences", {}).get("TRADE", True):
                 envelope = {
-                    "schema_version": 1,
+                    # Version 2: the time is that of the newest event in the digest.
+                    "schema_version": 2,
                     "event_id": -events[-1].id,
                     "kind": "shadow_digest",
                     "severity": "TRADE",
                     "mode": "SHADOW",
-                    "occurred_at": now.isoformat(),
+                    "occurred_at": _instant(events[-1].created_at),
                     "events": len(events),
                     "mirror_events_non_additive": sum("MIRROR" in e.kind for e in events),
                     "activity": [{"shadow_id": e.shadow_id, "kind": e.kind} for e in events[:10]],
@@ -98,36 +109,39 @@ class NotificationStore(NotificationOperations):
 
         from database.nifty_algo_db import NiftyAccount, NiftyMonth, NiftyState, _month_key
 
+        today = now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
         with self.sessions() as db:
             state = db.get(NiftyState, user_id)
             month = db.get(NiftyMonth, (user_id, _month_key(now)))
             account = db.get(NiftyAccount, user_id)
-            cooldown = self._cooldown_reasons(
-                db, user_id, now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
-            )
+            locks = {
+                "loss_locked": month is not None and month.loss_locked_at is not None,
+                "profit_locked": month is not None and month.profit_locked_at is not None,
+            }
+            holds = [
+                ("STRATEGY_NOT_SET_UP", state is None),
+                ("KILL_SWITCH", state is not None and (state.killed or state.state == "KILLED")),
+                ("DAILY_LOCKOUT", state is not None and state.daily_locked),
+                ("MONTHLY_LOSS_LOCK", locks["loss_locked"]),
+                ("MONTHLY_PROFIT_LOCK", locks["profit_locked"]),
+                *((code, True) for code in self._cooldown_reasons(db, user_id, today)),
+                ("RECONCILIATION_REQUIRED", account is None or not account.reconciled),
+                ("STRATEGY_STOPPED", state is not None and state.state == "STOPPED"),
+                (
+                    "ENTRIES_PAUSED",
+                    state is not None and state.state not in ("RUNNING", "STOPPED", "KILLED"),
+                ),
+            ]
             return {
                 "state": state.state if state is not None else "UNAVAILABLE",
-                "entry_blocked": bool(
-                    state is None
-                    or state.state != "RUNNING"
-                    or state.killed
-                    or state.daily_locked
-                    or account is None
-                    or not account.reconciled
-                    or cooldown
-                    or (
-                        month is not None
-                        and (month.loss_locked_at is not None or month.profit_locked_at is not None)
-                    )
+                # What blocks entries whatever the time and the market data.
+                "holds": [code for code, held in holds if held],
+                # Read here only: neither leaves through Discord.
+                "configuration": state.configuration if state is not None else None,
+                "entries_today": (
+                    account.daily_entries if account is not None and account.day == today else 0
                 ),
-                "month": {
-                    "realized_net": str(month.realized_net) if month else "0",
-                    "loss_locked": month is not None and month.loss_locked_at is not None,
-                    "profit_locked": month is not None and month.profit_locked_at is not None,
-                    "profit_target": (state.configuration or {}).get("monthly_profit_target")
-                    if state
-                    else None,
-                },
+                "month": locks,
             }
 
     def discord_configuration(self, user_id, *, secrets=False):
@@ -199,6 +213,7 @@ class NotificationStore(NotificationOperations):
                     raise ValueError("Token required for initial setup")
                 row = NiftyDiscordSettings(user_id=user_id, revision=0, token_encrypted=encrypted)
                 db.add(row)
+            turned_on = settings.enabled and not (row.configuration or {}).get("enabled")
             row.configuration = settings.model_dump(mode="json")
             row.application_id = settings.application_id
             row.revision += 1
@@ -206,6 +221,8 @@ class NotificationStore(NotificationOperations):
             if encrypted is not None:
                 row.token_encrypted = encrypted
             row.updated_at = now
+            if turned_on:
+                self._start_discord_now(db, user_id, settings, now)
             db.add(
                 NiftyEvent(
                     user_id=user_id,
@@ -215,6 +232,70 @@ class NotificationStore(NotificationOperations):
                 )
             )
         return self.discord_configuration(user_id)
+
+    def _start_discord_now(self, db, user_id, settings, now):
+        """Discord was just turned on: pass over everything recorded until now.
+
+        Only after it was on before, the safety incidents that were raised
+        meanwhile and are still open are queued, as they stand now.
+        """
+        from database.nifty_algo_db import (
+            NiftyEvent,
+            NiftyNotificationCursor,
+            NiftyNotificationDigest,
+            NiftyOpportunity,
+            NiftyResearchNotificationSeen,
+            NiftySafetyIncident,
+            NiftyShadowEvent,
+            NiftyShadowNotificationCursor,
+        )
+
+        def newest(model):
+            return db.scalar(select(func.max(model.id)).where(model.user_id == user_id)) or 0
+
+        last = newest(NiftyEvent)
+        cursor = db.get(NiftyNotificationCursor, user_id)
+        if cursor is None:
+            db.add(NiftyNotificationCursor(user_id=user_id, event_id=last))
+        else:
+            for event in db.scalars(
+                select(NiftyEvent)
+                .where(
+                    NiftyEvent.user_id == user_id,
+                    NiftyEvent.kind == "safety_incident",
+                    NiftyEvent.id > cursor.event_id,
+                )
+                .order_by(NiftyEvent.id)
+            ).all():
+                incident = db.get(NiftySafetyIncident, event.payload["id"])
+                if incident is not None and incident.status != "RESOLVED":
+                    self._queue_event(
+                        db, user_id, event, settings, now, {"status": incident.status}
+                    )
+            cursor.event_id = last
+        shadow = db.get(NiftyShadowNotificationCursor, user_id)
+        if shadow is None:
+            shadow = NiftyShadowNotificationCursor(user_id=user_id, event_id=0, next_at=now)
+            db.add(shadow)
+        shadow.event_id = newest(NiftyShadowEvent)
+        trail = db.get(NiftyNotificationDigest, (user_id, "TRAIL"))
+        if trail is None:
+            trail = NiftyNotificationDigest(user_id=user_id, kind="TRAIL", cursor=0, next_at=now)
+            db.add(trail)
+        trail.cursor = last
+        seen = select(NiftyResearchNotificationSeen.opportunity_id).where(
+            NiftyResearchNotificationSeen.user_id == user_id
+        )
+        db.execute(
+            insert(NiftyResearchNotificationSeen).from_select(
+                ["user_id", "opportunity_id"],
+                select(literal(user_id), NiftyOpportunity.opportunity_id).where(
+                    NiftyOpportunity.user_id == user_id,
+                    NiftyOpportunity.status == "CLOSED",
+                    NiftyOpportunity.opportunity_id.not_in(seen),
+                ),
+            )
+        )
 
     def discord_owner(self, application_id):
         from database.nifty_algo_db import NiftyDiscordSettings
@@ -251,7 +332,6 @@ class NotificationStore(NotificationOperations):
             NiftyEvent,
             NiftyNotificationCursor,
             NiftyNotificationDelivery,
-            NiftySafetyIncident,
         )
 
         now = self._notification_time(now)
@@ -276,8 +356,12 @@ class NotificationStore(NotificationOperations):
                 return 0  # Keep cursor in place; never discard critical or unsent records.
             cursor = db.get(NiftyNotificationCursor, user_id)
             if cursor is None:
-                cursor = NiftyNotificationCursor(user_id=user_id, event_id=0)
-                db.add(cursor)
+                # Enabled before checkpoints began at the save, and never sent since.
+                last = db.scalar(
+                    select(func.max(NiftyEvent.id)).where(NiftyEvent.user_id == user_id)
+                )
+                db.add(NiftyNotificationCursor(user_id=user_id, event_id=last or 0))
+                return 0
             events = db.scalars(
                 select(NiftyEvent)
                 .where(NiftyEvent.user_id == user_id, NiftyEvent.id > cursor.event_id)
@@ -289,35 +373,199 @@ class NotificationStore(NotificationOperations):
                 if event.kind in ("trailing_stop_updated", "TRAILING_STOP_UPDATED"):
                     cursor.event_id = event.id
                     continue  # Routine changes use the independently checkpointed digest.
-                incident = (
-                    db.get(NiftySafetyIncident, event.payload.get("id"))
-                    if event.kind.startswith("safety_")
-                    and isinstance(event.payload, dict)
-                    and type(event.payload.get("id")) is int
-                    else None
-                )
-                projected = event_projection(event, incident)
-                if projected is not None:
-                    destination, envelope = projected
-                    if envelope["severity"] == "CRITICAL" or settings.preferences.get(
-                        envelope["severity"], True
-                    ):
-                        db.add(
-                            NiftyNotificationDelivery(
-                                user_id=user_id,
-                                event_id=event.id,
-                                destination=destination,
-                                envelope=envelope,
-                                status="PENDING",
-                                attempts=0,
-                                next_at=now,
-                                created_at=now,
-                                updated_at=now,
-                            )
-                        )
-                        count += 1
+                if self._refusal_already_told(db, user_id, event):
+                    cursor.event_id = event.id
+                    continue
+                count += self._queue_event(db, user_id, event, settings, now)
                 cursor.event_id = event.id
             return count
+
+    def _queue_event(self, db, user_id, event, settings, now, current=None):
+        """Queue one committed event for its channel, unless its category is off."""
+        from database.nifty_algo_db import NiftyNotificationDelivery, NiftySafetyIncident
+
+        incident = (
+            db.get(NiftySafetyIncident, event.payload.get("id"))
+            if event.kind.startswith("safety_")
+            and isinstance(event.payload, dict)
+            and type(event.payload.get("id")) is int
+            else None
+        )
+        projected = event_projection(
+            event, incident, self._recorded_facts(db, user_id, event, incident, now)
+        )
+        if projected is None:
+            return 0
+        destination, envelope = projected
+        if envelope["severity"] != "CRITICAL" and not settings.preferences.get(
+            envelope["severity"], True
+        ):
+            return 0
+        db.add(
+            NiftyNotificationDelivery(
+                user_id=user_id,
+                event_id=event.id,
+                destination=destination,
+                envelope={**envelope, **(current or {})},
+                status="PENDING",
+                attempts=0,
+                next_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        return 1
+
+    def _recorded_facts(self, db, user_id, event, incident, now):
+        """What the ledger recorded about an event, for the fields its payload lacks."""
+        from database.nifty_algo_db import NiftyAutoMode, NiftyOrder, NiftyTrade, _on_day
+        from services.nifty_algo.session_policy import auto_mode_open
+
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if event.kind == "paper_fill_verified":
+            order_id = payload.get("order_id")
+            order = db.get(NiftyOrder, (user_id, order_id)) if isinstance(order_id, str) else None
+            if order is None:
+                return {}
+            facts = {"contract": order.symbol}
+            if order.price is not None:
+                facts["total"] = str(Decimal(str(order.price)) * order.quantity)
+            trade = (
+                db.scalar(
+                    select(NiftyTrade)
+                    .where(NiftyTrade.user_id == user_id, NiftyTrade.exit_order_id == order_id)
+                    .order_by(NiftyTrade.id.desc())
+                    .limit(1)
+                )
+                if order.side == "SELL"
+                else None
+            )
+            if trade is not None:
+                facts |= {"net": str(trade.net), "exit_reason": trade.reason}
+            return facts
+        if "token" in payload:
+            return {"contract": self._token_contract(db, user_id, payload["token"], event)}
+        if event.kind == "kill-switch" or (
+            event.kind == "safety_incident"
+            and incident is not None
+            and (incident.mode, incident.severity) == ("PAPER", "CRITICAL")
+        ):
+            at, auto = moment(event.created_at), db.get(NiftyAutoMode, user_id)
+            held = auto is not None and auto.enabled and _on_day(at, now)
+            return {"auto_mode_held": bool(held and at >= auto_mode_open(at))}
+        return {}
+
+    @staticmethod
+    def _token_contract(db, user_id, token, event):
+        """The contract of the last order recorded for a token when the event happened."""
+        from database.nifty_algo_db import NiftyOrder
+
+        if not isinstance(token, str):
+            return None
+        return db.scalar(
+            select(NiftyOrder.symbol)
+            .where(
+                NiftyOrder.user_id == user_id,
+                NiftyOrder.token == token,
+                NiftyOrder.created_at <= event.created_at,
+            )
+            .order_by(NiftyOrder.created_at.desc())
+            .limit(1)
+        )
+
+    @staticmethod
+    def _refusal_already_told(db, user_id, event):
+        """Auto mode was already refused for the same cause, and has not started since.
+
+        The refusal is recorded again whenever any of its reasons changes, which
+        is ordinary waiting when the cause a trader is told about stays.
+        """
+        from database.nifty_algo_db import NiftyEvent
+
+        if event.kind != "auto_start_refused":
+            return False
+        before = db.scalar(
+            select(NiftyEvent)
+            .where(
+                NiftyEvent.user_id == user_id,
+                NiftyEvent.id < event.id,
+                NiftyEvent.kind.in_(("auto_start_refused", "start")),
+            )
+            .order_by(NiftyEvent.id.desc())
+            .limit(1)
+        )
+        return (
+            before is not None
+            and before.kind == event.kind
+            and auto_mode_holds(before.payload) == auto_mode_holds(event.payload)
+        )
+
+    def _expire_stale_notifications(self, db, user_id, now):
+        """End queued messages whose event is over an hour old, as ``EXPIRED``.
+
+        ``EXPIRED`` is final: it is not claimed, retried, replayed or listed as a
+        failure. A message the trader sends again after a failure is left alone.
+        """
+        from database.nifty_algo_db import (
+            NiftyEvent,
+            NiftyNotificationDelivery,
+            NiftyOpportunity,
+            NiftySafetyIncident,
+            NiftyShadowEvent,
+        )
+
+        row, field = NiftyNotificationDelivery, NiftyNotificationDelivery.envelope
+        queued = db.execute(
+            select(
+                row.id,
+                row.event_id,
+                row.created_at,
+                field["kind"].as_string(),
+                field["occurred_at"].as_string(),
+                field["schema_version"].as_integer(),
+            ).where(
+                row.user_id == user_id,
+                row.status.in_(("PENDING", "RETRY")),
+                or_(row.attempts == 0, row.status == "RETRY"),
+                func.coalesce(field["severity"].as_string(), "").not_in(("CRITICAL", "REPORT")),
+            )
+        ).all()
+
+        def detail(delivery_id):
+            return db.scalar(select(field).where(row.id == delivery_id))
+
+        stale = []
+        for delivery_id, event_id, created_at, kind, occurred_at, version in queued:
+            at = moment(occurred_at) or moment(created_at)
+            if version == 1 and kind in ("trail_digest", "shadow_digest", "research_digest"):
+                # Older digests carry the time they were made, not that of their events.
+                if kind == "research_digest":
+                    names = [
+                        item.get("opportunity_id")
+                        for item in detail(delivery_id).get("details") or []
+                    ]
+                    source = select(func.max(NiftyOpportunity.closed_at)).where(
+                        NiftyOpportunity.user_id == user_id,
+                        NiftyOpportunity.opportunity_id.in_(names),
+                    )
+                else:
+                    model = NiftyEvent if kind == "trail_digest" else NiftyShadowEvent
+                    source = select(model.created_at).where(model.id == abs(event_id))
+                at = moment(db.scalar(source)) or at
+            if now - at <= STALE_AFTER:
+                continue
+            if kind == "safety_incident":
+                incident = db.get(NiftySafetyIncident, detail(delivery_id).get("incident_id") or 0)
+                if incident is not None and incident.status != "RESOLVED":
+                    continue
+            stale.append(delivery_id)
+        for start in range(0, len(stale), 500):
+            db.execute(
+                update(row)
+                .where(row.id.in_(stale[start : start + 500]))
+                .values(status="EXPIRED", updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
 
     def schedule_incident_reminders(self, user_id, now):
         from database.nifty_algo_db import (
@@ -582,18 +830,20 @@ class NotificationStore(NotificationOperations):
             self._lock(db, user_id)
             configuration = db.get(NiftyDiscordSettings, user_id)
             if configuration is None or not configuration.configuration.get("enabled"):
-                return private_response("Not authorized.")
+                return private_response("Discord messages are turned off in OpenAlgo.")
             settings = DiscordSettings.model_validate(configuration.configuration)
             if actor not in settings.authorized_users and not set(roles) & set(
                 settings.authorized_roles
             ):
-                return private_response("Not authorized.")
+                return private_response("Not authorized, or this command is not available here.")
             existing = db.get(NiftyDiscordInteraction, (user_id, interaction_id))
             if existing is not None:
                 return existing.response
             row = db.get(NiftySafetyIncident, incident_id)
             if row is None or row.user_id != user_id:
-                return private_response("Incident not found.")
+                return private_response(
+                    "No safety alert has that incident number. Check the number and try again."
+                )
             if row.status == "OPEN":
                 row.status = "ACKNOWLEDGED"
                 row.revision += 1
@@ -612,8 +862,17 @@ class NotificationStore(NotificationOperations):
                         created_at=now,
                     )
                 )
-            response = private_response(
-                f"Incident {row.id}: {row.status}. Acknowledgement does not resolve or resume trading."
+            response = private_card(
+                acknowledgement_reply(
+                    {
+                        "incident_id": row.id,
+                        "code": row.code,
+                        "severity": row.severity,
+                        "mode": row.mode,
+                        "status": row.status,
+                    },
+                    now,
+                )
             )
             db.add(
                 NiftyDiscordInteraction(

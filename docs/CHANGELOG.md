@@ -8,6 +8,38 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: Discord messages you can read
+
+- **Discord messages now say what happened, in plain words.** Each one has a short title
+  such as "Trade closed", one or two facts, and the time in IST. Event numbers, codes and
+  UTC times are gone. The safety alert keeps its incident number, which `/ack` needs.
+- **A trade message shows the contract, quantity, price, total and charges.** A sell also
+  shows the net profit or loss and the reason, when OpenAlgo recorded them. Anything not
+  recorded is left out. The total is the recorded price times the recorded quantity.
+- **Start and stop messages say who did it**, you or Auto mode.
+- **You now get a message when Auto mode turns itself off**, or cannot start because of
+  the kill switch, the daily loss lock or an open safety alert. Ordinary waiting sends
+  nothing.
+- **Fixed: turning Discord on sent the whole history.** Messages now begin with the next
+  event. If you turn Discord off and on again, what happened in between is not sent,
+  except safety alerts that are still open.
+- **Fixed: old messages are no longer sent late.** A waiting message about something more
+  than one hour old becomes "Expired" and is not sent. Critical alerts, reports and safety
+  alerts that are still open are always sent. This also clears old messages already
+  waiting. If Discord or OpenAlgo is down for over an hour, those messages are not sent
+  later; look in NIFTY Algo for what you missed.
+- **Fixed: daily and monthly report messages arrived without the PDF.** It is attached now.
+- **`/status` and `/health` no longer say "Blocked" between two normal checks.** They say
+  "On", "Open from 10:30 AM" or "Closed for today", using your saved entry times, and
+  "Blocked" only with a real reason.
+- **Command replies use the same style.** `/month` no longer shows your profit target,
+  because settings values do not leave OpenAlgo. If you read these messages with a program
+  of your own, it must be changed.
+- The Gmail copy of a failed critical alert keeps its old format. Nothing about trading,
+  channels or message categories changed, and the database needs no change. Restart
+  OpenAlgo and the message service to apply this. It has been tested without a real
+  Discord server. Details: [Discord guide](nifty-algo/DISCORD_INTEGRATION.md).
+
 ### NIFTY algo: Auto mode
 
 - **OpenAlgo can now start and stop the NIFTY strategy by itself.** Turn on "Auto mode"
