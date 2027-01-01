@@ -22,6 +22,11 @@ fix, live in [docs/releases](releases/).
   "Checking permissions" and then the result, or what to fix in Discord. If Discord cannot
   be reached, OpenAlgo tries again, at most 15 minutes apart. A restart or an update needs
   no new check.
+- **New settings apply to every message not yet being sent.** A message can no longer go out
+  with the old token or channel after you save. One that is being sent at that moment
+  cannot be recalled.
+- **Turning a category off cancels its waiting messages.** They show as "Cancelled" and are
+  not sent later, also if you turn the category on again. Critical alerts always stay.
 - **The Discord page says whether the service is running**, who started it, when it was
   last seen, and why it is not running.
 - Message wording, channels, commands and trading did not change, and the database needs

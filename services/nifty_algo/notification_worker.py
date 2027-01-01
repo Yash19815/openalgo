@@ -113,7 +113,10 @@ class NotificationWorker:
         self.store.schedule_incident_reminders(self.user_id, now)
         discord_ready = settings.enabled and configuration["verified"]
         claim = self.store.claim_notification(
-            self.user_id, now=self.clock(), email_only=not discord_ready, owner=self.owner
+            self.user_id,
+            now=self.clock(),
+            owner=self.owner,
+            revision=configuration["revision"],
         )
         if claim is None:
             return {"status": "IDLE" if discord_ready else "CONFIGURATION_NOT_VERIFIED"}
@@ -141,7 +144,9 @@ class NotificationWorker:
         config = self.store.discord_configuration(self.user_id, secrets=True)
         if config is None:
             return
-        claim = self.store.claim_discord_report(self.user_id, self.clock(), owner=self.owner)
+        claim = self.store.claim_discord_report(
+            self.user_id, self.clock(), owner=self.owner, revision=config["revision"]
+        )
         if claim is None:
             return
         settings = (

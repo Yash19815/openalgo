@@ -429,14 +429,21 @@ class NotificationOperations:
             )
         return {"type": 5, "data": {"flags": 64}}
 
-    def claim_discord_report(self, user_id, now, *, owner=None):
+    def claim_discord_report(self, user_id, now, *, owner=None, revision=None):
+        """Claim one private report request.
+
+        A worker passes its lease ``owner`` and the settings ``revision`` by which it
+        will decide who is authorized, and claims nothing when either has changed.
+        """
         from database.auth_db import decrypt_token
-        from database.nifty_algo_db import NiftyDiscordReportRequest
+        from database.nifty_algo_db import NiftyDiscordReportRequest, NiftyDiscordSettings
 
         with self.sessions.begin() as db:
             self._lock(db, user_id)
             if not self._holds_lease(db, user_id, owner, now):
                 return None
+            settings = db.get(NiftyDiscordSettings, user_id)
+            changed = owner is not None and (settings is None or settings.revision != revision)
             rows = list(
                 db.scalars(
                     select(NiftyDiscordReportRequest)
@@ -456,7 +463,7 @@ class NotificationOperations:
                     if row.claimed_until.replace(tzinfo=UTC) <= now:
                         row.status, row.token_encrypted = "AMBIGUOUS", None
                     continue
-                if row.next_at.replace(tzinfo=UTC) > now:
+                if changed or row.next_at.replace(tzinfo=UTC) > now:
                     continue
                 row.status, row.claim_token = "DISPATCHING", uuid4().hex
                 row.claimed_until = now + timedelta(seconds=30)

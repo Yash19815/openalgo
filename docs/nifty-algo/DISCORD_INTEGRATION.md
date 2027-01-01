@@ -70,6 +70,26 @@ prove that a message was not sent: the claim does, as described under "Delivery 
 escalation". A message whose outcome is unknown after a takeover is held and never sent
 again by itself.
 
+## When settings change while messages are being sent
+
+- **A message is claimed only with the current settings.** The worker names the settings
+  revision it read. The transaction that claims a message compares it with the saved one
+  and reads there whether Discord is on and verified. If the settings changed or are gone,
+  nothing is claimed and the message stays as it was. The worker reads the new settings on
+  its next cycle, about a second later. Private report requests are claimed the same way,
+  so the new settings decide who may receive a report.
+- **Critical alerts** are sent once the new settings are verified. A Gmail fallback that is
+  already queued does not wait for that and goes out on the next cycle.
+- **A category you turn off** ends its queued messages as `CANCELLED`, at the save. This is
+  final and not a failure: they are not sent, also when you turn the category on again. A
+  failed message of that category that you send again is cancelled too. Critical alerts
+  cannot be turned off.
+- **Limit: a message that was already claimed cannot be recalled.** It is sent with the
+  settings it was claimed with, even if you save new ones a moment later. Its result is
+  recorded as usual. If the result is uncertain, it is held and not tried again with the new
+  settings. Only a message that Discord definitely refused for now is tried again, with the
+  settings current at that time.
+
 ## When the bot permissions are checked
 
 - **After every save with Discord turned on.** Saving makes no Discord request. The message

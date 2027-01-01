@@ -235,6 +235,7 @@ class NotificationStore(NotificationOperations):
             if encrypted is not None:
                 row.token_encrypted = encrypted
             row.updated_at = now
+            self._cancel_turned_off(db, user_id, row.configuration, now)
             if turned_on:
                 self._start_discord_now(db, user_id, settings, now)
             db.add(
@@ -609,6 +610,31 @@ class NotificationStore(NotificationOperations):
                 .values(status="EXPIRED", updated_at=now)
                 .execution_options(synchronize_session=False)
             )
+
+    @staticmethod
+    def _cancel_turned_off(db, user_id, configuration, now):
+        """End queued messages of a category that is turned off, as ``CANCELLED``.
+
+        ``CANCELLED`` is final like ``EXPIRED``, and not a failure. A request already
+        started is left to finish. Critical alerts cannot be turned off.
+        """
+        from database.nifty_algo_db import NiftyNotificationDelivery
+
+        preferences = (configuration or {}).get("preferences") or {}
+        off = [name for name, on in preferences.items() if not on and name != "CRITICAL"]
+        if not off:
+            return
+        row = NiftyNotificationDelivery
+        db.execute(
+            update(row)
+            .where(
+                row.user_id == user_id,
+                row.status.in_(("PENDING", "RETRY")),
+                row.envelope["severity"].as_string().in_(off),
+            )
+            .values(status="CANCELLED", updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
 
     def schedule_incident_reminders(self, user_id, now):
         from database.nifty_algo_db import (

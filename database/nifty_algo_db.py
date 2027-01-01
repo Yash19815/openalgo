@@ -1981,10 +1981,11 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
             )
             db.flush()
 
-    def claim_notification(self, user_id, *, now, email_only=False, owner=None):
+    def claim_notification(self, user_id, *, now, owner=None, revision=None):
         """Fence a single transport attempt. Expired dispatches cannot be replayed.
 
-        A worker passes its lease ``owner`` and claims nothing once the lease is lost.
+        A worker passes its lease ``owner`` and the settings ``revision`` it will send
+        with. It claims nothing once the lease is lost or the settings have changed.
         """
         from sqlalchemy import case
 
@@ -2010,6 +2011,16 @@ class NiftyStore(NotificationStore, ResearchAnalyticsStore):
             db.flush()
             self._expire_stale_notifications(db, user_id, now)
             settings = db.get(NiftyDiscordSettings, user_id)
+            email_only = False
+            if owner is not None:
+                if settings is not None:
+                    self._cancel_turned_off(db, user_id, settings.configuration, now)
+                if settings is None or settings.revision != revision:
+                    return None
+                email_only = not (
+                    settings.configuration.get("enabled")
+                    and self._check_state(settings) == "VERIFIED"
+                )
             rate_limited = bool(
                 settings is not None
                 and settings.rate_limit_until is not None
