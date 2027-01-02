@@ -35,6 +35,9 @@ fix, live in [docs/releases](releases/).
   what to check. An email that may have been sent is held as "Not confirmed" and never sent
   twice. "Delivered" means that the mail server accepted it, not that it reached you.
   Records from before this update are not corrected.
+- **Fixed: on some Macs an accepted critical alert email was recorded as not confirmed.**
+  Finding the name of the computer could take longer than a minute. This email no longer
+  waits for it.
 - **A permission check counts only from the active service.** One that was replaced, stopped
   or asleep during the check can no longer store its result.
 - **Turning a category off still counts only for new events.** Messages of that category that
