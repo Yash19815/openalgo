@@ -18,6 +18,52 @@ from .safe_logging import log_failure
 
 logger = get_logger(__name__)
 
+#: Why an email was not sent, by the exception type that ``send_email`` names. The
+#: page words each code. No text of the mail server is ever stored.
+EMAIL_REASONS = {
+    "SMTPAuthenticationError": "SMTP_SIGN_IN_REFUSED",
+    "SMTPSenderRefused": "SMTP_SENDER_REFUSED",
+    "SMTPRecipientsRefused": "SMTP_RECIPIENT_REFUSED",
+    "SMTPDataError": "SMTP_MESSAGE_REFUSED",
+    "SSLCertVerificationError": "SMTP_CERTIFICATE_UNVERIFIED",
+    **dict.fromkeys(
+        (
+            "SMTPConnectError",
+            "SMTPServerDisconnected",
+            "TimeoutError",
+            "ConnectionRefusedError",
+            "ConnectionResetError",
+            "ConnectionAbortedError",
+            "OSError",
+            "SSLError",
+            "gaierror",
+        ),
+        "SMTP_UNREACHABLE",
+    ),
+}
+
+
+def email_result(sent, attempts):
+    """The outcome of one ``send_email`` answer.
+
+    Only an explicit acceptance is DELIVERED, and it says nothing about receipt. Only
+    a failure that is explicitly safe to repeat is tried again. Anything else may have
+    been sent and is held.
+    """
+    from .reports import backoff
+
+    sent = sent if isinstance(sent, dict) else {}
+    success, retry_safe = sent.get("success"), sent.get("retry_safe")
+    if success is True and retry_safe is None:
+        return {"outcome": "DELIVERED", "code": "SMTP_ACCEPTED"}
+    if success is False and retry_safe is True:
+        return {
+            "outcome": "RETRY",
+            "code": EMAIL_REASONS.get(str(sent.get("error_type")), "SMTP_SEND_FAILED"),
+            "retry_after": int(backoff(attempts).total_seconds()),
+        }
+    return {"outcome": "AMBIGUOUS", "code": "SMTP_UNKNOWN"}
+
 
 class PermissionCheck:
     """One permission check of one saved revision, on a thread of its own.
@@ -244,8 +290,14 @@ class NotificationWorker:
             with session_cleanup():
                 settings = _default_smtp_settings()
                 recipient = _default_recipient(self.user_id)
-            if not smtp_ready(settings) or not recipient:
-                return {"outcome": "RETRY", "code": "SMTP_NOT_CONFIGURED", "retry_after": 60}
+        except Exception as error:
+            log_failure(logger, "NIFTY SMTP settings", error)
+            return {"outcome": "RETRY", "code": "SMTP_SETTINGS_UNREADABLE", "retry_after": 60}
+        if not smtp_ready(settings):
+            return {"outcome": "RETRY", "code": "SMTP_NOT_CONFIGURED", "retry_after": 60}
+        if not recipient:
+            return {"outcome": "RETRY", "code": "RECIPIENT_UNAVAILABLE", "retry_after": 60}
+        try:
             envelope = claim["envelope"]
             sent = _default_send(
                 recipient,
@@ -254,11 +306,9 @@ class NotificationWorker:
                 smtp_settings=settings,
                 timeout=5,
                 redact=True,
+                skip_name_lookup=True,
             )
-            return {
-                "outcome": "DELIVERED" if sent else "AMBIGUOUS",
-                "code": "SMTP_ACCEPTED" if sent else "SMTP_UNKNOWN",
-            }
+            return email_result(sent, claim["attempts"])
         except Exception as error:
             log_failure(logger, "NIFTY SMTP fallback", error)
             return {"outcome": "AMBIGUOUS", "code": "SMTP_UNKNOWN"}

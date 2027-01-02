@@ -542,7 +542,7 @@ export function DiscordPanel() {
 
           <Subsection
             title="Failed and unconfirmed messages"
-            note="Only a message that definitely failed can be sent again. An unconfirmed one is held so it is never sent twice."
+            note="Only a Discord message that definitely failed can be sent again. An unconfirmed one is held so it is never sent twice."
             actions={
               <Actions>
                 <Button
@@ -595,7 +595,7 @@ export function DiscordPanel() {
                     header: 'Send again',
                     hideHeader: true,
                     cell: (row) =>
-                      row.status === 'DEAD' ? (
+                      row.status === 'DEAD' && row.destination !== 'email_fallback' ? (
                         <Button
                           variant="outline"
                           size="sm"

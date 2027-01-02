@@ -51,6 +51,8 @@ RULES: tuple[tuple[tuple[str, ...], set[str]], ...] = (
         (
             "services/nifty_algo/notification_process.py",
             "services/nifty_algo/notification_worker.py",
+            "test/nifty_mail_server.py",
+            "test/test_nifty_algo_notification_email.py",
             "test/test_nifty_algo_notification_lease.py",
             "test/test_nifty_algo_notification_process.py",
             "test/test_nifty_algo_notification_settings_race.py",

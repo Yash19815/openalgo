@@ -83,13 +83,34 @@ again by itself.
   keeps the service running through every scheduled retry, also after a restart, and stops
   it once no such email is left. The page then says "Running for emails only".
 - **An email stops waiting** when the mail server took it, when it failed five times, or
-  when its result is unknown. An unknown result is held and never sent again by itself.
+  when its result is unknown, as described under "When a critical alert email fails".
 - **A critical message that was being sent to Discord when its worker died** keeps the
   service running too. Its claim ends after 60 seconds and becomes one email, as before.
 - **No other email is added.** A critical alert that never reached a Discord attempt is not
   emailed, and waits until Discord is on again.
 - With automatic start turned off, or a service started by hand, nothing above is started or
   stopped by OpenAlgo.
+
+## When a critical alert email fails
+
+- **It counts as sent only when the mail server said it accepted it.** That does not show
+  that it arrived or that anyone read it, and it acknowledges no incident.
+- **It is tried again when it was definitely not sent**: the mail server could not be
+  reached, or it refused the sign-in, the sender, the recipient or the message. There are
+  five attempts, with pauses of 1, 2, 4 and 8 minutes, the same as for report emails. A
+  restart or a takeover keeps the count and the pause. Missing mail settings or a missing
+  account email address are tried every minute, also five times.
+- **It is held when nobody can know whether it was sent**: the connection broke after the
+  message went out, or the result made no sense. It is never sent again by itself. Check
+  your inbox, and the incident on the page.
+- **The page says why.** "Recent notification attempts" shows each attempt with what to do,
+  such as checking the SMTP password in Profile. "Failed and unconfirmed messages" lists an
+  email that was given up or is held.
+- **An email that was given up is not sent again**, also not after you correct the mail
+  settings, and the page has no button for it. Corrected settings count from the next
+  attempt on, without a restart. Look at the incident on the page instead.
+- The stored result and the log hold only a fixed reason. They never hold the address, the
+  password or the words of the mail server.
 
 ## When settings change while messages are being sent
 
@@ -291,7 +312,8 @@ and bounds network calls. HTTP clients are shared rather than created per send.
 
 ## External acceptance
 
-The developer tests reach neither Discord nor Gmail. The owner reported one local run on
+The developer tests reach neither Discord nor Gmail. The critical alert email is tested
+against a scripted mail server on the same computer. The owner reported one local run on
 Windows with a real Discord server: start, permission check, message delivery, turning
 Discord off and on, restart and Ctrl+C. The critical alert email has not been tried there.
 The HTTP command response deadline, real permissions, provider delivery, fallback,

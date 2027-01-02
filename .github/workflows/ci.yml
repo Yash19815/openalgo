@@ -345,6 +345,7 @@ jobs:
           test/test_gthread_memory_flow.py
           test/test_broker_keys.py
           test/test_nifty_algo_notification_process.py
+          test/test_nifty_algo_notification_email.py
           test/test_nifty_algo_notification_lease.py
           test/test_nifty_algo_notification_settings_race.py
           -o addopts="" --timeout=180 -rs

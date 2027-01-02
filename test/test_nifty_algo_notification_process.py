@@ -10,14 +10,11 @@ import os
 import shutil
 import signal
 import socket
-import socketserver
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
-import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +31,7 @@ from services.nifty_algo.notification_process import (
     start_notification_worker,
     worker_reason,
 )
+from test.nifty_mail_server import MailServer
 from test.test_nifty_algo_discord import APP, configuration
 from test.test_nifty_algo_paper_executor import USER
 from test.test_nifty_algo_safety_center import client as client
@@ -559,40 +557,6 @@ def test_turning_discord_on_and_off_while_openalgo_runs(store, processes):
     assert app.poll() is None
 
 
-class MailServer(socketserver.ThreadingTCPServer):
-    """Accepts any mail on a local port."""
-
-    allow_reuse_address = daemon_threads = True
-
-    class Handler(socketserver.StreamRequestHandler):
-        def handle(self):
-            def say(text):
-                self.wfile.write(text.encode() + b"\r\n")
-
-            say("220 ready")
-            for line in self.rfile:
-                command = line.split(b" ")[0].strip().upper()
-                if command == b"EHLO":
-                    say("250-local")
-                    say("250 AUTH PLAIN")
-                elif command == b"AUTH":
-                    say("235 accepted")
-                elif command == b"DATA":
-                    say("354 go on")
-                    body = b"".join(iter(self.rfile.readline, b".\r\n"))
-                    self.server.received.append(body.decode())
-                    say("250 accepted")
-                elif command == b"QUIT":
-                    say("221 bye")
-                    return
-                else:
-                    say("250 ok")
-
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), self.Handler)
-        self.received = []
-
-
 MAIL_SETUP = f"""
 from database import settings_db, user_db
 settings_db.init_db()
@@ -608,15 +572,8 @@ set_smtp_settings(
 """
 
 
-def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, processes, tmp_path):
+def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, processes):
     """The real worker and its real mail path, against a mail server on this computer."""
-    # Python's mail library looks up this computer's own name before it sends. Some
-    # macOS computers need over half a minute for that, and the worker waits as long.
-    begun = time.monotonic()
-    socket.getfqdn()
-    lookup = time.monotonic() - begun
-    if lookup > 5:
-        warnings.warn(f"Looking up this computer's own name took {lookup:.0f} s", stacklevel=1)
     assert processes("-c", MAIL_SETUP).wait(60) == 0
     turn(store, False)
     email = waiting_email(store)
@@ -629,21 +586,20 @@ def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, process
     first.wait(20)
     until(lambda: ended(children), 5)
     with MailServer() as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        assert processes("-c", MAIL_SETTINGS, str(server.server_address[1])).wait(60) == 0
+        server.answers["AUTH"] = "535 5.7.8 Bad credentials"
+        assert processes("-c", MAIL_SETTINGS, str(server.port)).wait(60) == 0
         change(store, email, next_at=datetime.now(UTC))
         second = openalgo(processes)
-        try:
-            until(lambda: delivery(store) == ("DELIVERED", 2), 55)
-        except AssertionError:
-            print(f"Name lookup {lookup:.0f} s, delivery {delivery(store)}, {server.received}")
-            print(max(tmp_path.glob("process-*.log")).read_text(errors="replace")[-3000:])
-            raise
+        until(lambda: delivery(store) == ("RETRY", 2))
+        reasons = [row["result"]["code"] for row in store.notification_health(USER)["attempts"]]
+        assert reasons == ["SMTP_SIGN_IN_REFUSED", "SMTP_NOT_CONFIGURED"]
+        server.answers.clear()
+        change(store, email, next_at=datetime.now(UTC))
+        until(lambda: delivery(store) == ("DELIVERED", 3))
         until(lambda: health(store)["status"] == "STOPPED")
         until(lambda: workers_of(second) == [], 10)
         time.sleep(5)
         assert second.poll() is None and workers_of(second) == []
-        server.shutdown()
     (message,) = server.received
     assert "trader@example.com" in message and "STALE_DATA" in message
 

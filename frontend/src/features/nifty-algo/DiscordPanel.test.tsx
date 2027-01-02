@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { DiscordPanel } from './DiscordPanel'
 
@@ -114,6 +114,47 @@ it('shows worker outage, holds ambiguous deliveries and prevents uncertain repla
   expect(await screen.findByRole('alert')).toHaveTextContent('Write outcome unavailable')
   expect(api.replay).toHaveBeenCalledExactlyOnceWith(11, 3)
   expect(button).toBeDisabled()
+})
+
+it('says why a critical alert email failed and offers no Discord replay for it', async () => {
+  const failures = [
+    {
+      id: 21,
+      destination: 'email_fallback',
+      status: 'DEAD',
+      attempts: 5,
+      last_result: { outcome: 'RETRY', code: 'SMTP_SIGN_IN_REFUSED' },
+    },
+    {
+      id: 22,
+      destination: 'email_fallback',
+      status: 'AMBIGUOUS',
+      attempts: 1,
+      last_result: { outcome: 'AMBIGUOUS', code: 'SMTP_UNKNOWN' },
+    },
+  ]
+  const at = '2026-11-23T04:00:00Z'
+  const attempts = [
+    { delivery_id: 23, attempt: 1, at, result: { outcome: 'RETRY', code: 'SMTP_UNREACHABLE' } },
+    { delivery_id: 24, attempt: 1, at, result: { outcome: 'DELIVERED', code: 'SMTP_ACCEPTED' } },
+  ]
+  api.read.mockImplementation(async (path: string) =>
+    path === 'discord/failures'
+      ? { items: failures, next_before: null }
+      : { ...center(), health: { counts: { DEAD: 1, AMBIGUOUS: 1, RETRY: 1 }, attempts } }
+  )
+  view()
+  const failed = within(await screen.findByRole('row', { name: /Message 21/ }))
+  expect(failed.getByText('Critical alert email')).toBeInTheDocument()
+  expect(failed.getByText(/refused the sign-in.*Profile/)).toBeInTheDocument()
+  const held = within(screen.getByRole('row', { name: /Message 22/ }))
+  expect(held.getByText(/Check your inbox/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Send message/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('row', { name: /Will retry.*could not be reached/ })).toBeInTheDocument()
+  expect(
+    screen.getByRole('row', { name: /mail server.*does not confirm that you received it/ })
+  ).toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent(/SMTP_|email_fallback/)
 })
 
 it('shows server-side credential status, unresolved incidents and all channel ID controls', async () => {

@@ -29,6 +29,12 @@ fix, live in [docs/releases](releases/).
   critical alert, its email is still sent after you turn Discord off or restart. The message
   service keeps running for it, the page says "Running for emails only", and it stops
   once none is left. Nothing goes to Discord meanwhile, including reports asked for there.
+- **Fixed: a critical alert email that the mail server refused was recorded as sent.** With
+  a wrong SMTP password, for example, the email was lost and nothing said so. It is now
+  tried up to five times over about 15 minutes, and the Discord page shows the reason and
+  what to check. An email that may have been sent is held as "Not confirmed" and never sent
+  twice. "Delivered" means that the mail server accepted it, not that it reached you.
+  Records from before this update are not corrected.
 - **A permission check counts only from the active service.** One that was replaced, stopped
   or asleep during the check can no longer store its result.
 - **Turning a category off still counts only for new events.** Messages of that category that
