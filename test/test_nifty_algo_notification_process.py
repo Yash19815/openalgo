@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -607,8 +608,15 @@ set_smtp_settings(
 """
 
 
-def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, processes):
+def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, processes, tmp_path):
     """The real worker and its real mail path, against a mail server on this computer."""
+    # Python's mail library looks up this computer's own name before it sends. Some
+    # macOS computers need over half a minute for that, and the worker waits as long.
+    begun = time.monotonic()
+    socket.getfqdn()
+    lookup = time.monotonic() - begun
+    if lookup > 5:
+        warnings.warn(f"Looking up this computer's own name took {lookup:.0f} s", stacklevel=1)
     assert processes("-c", MAIL_SETUP).wait(60) == 0
     turn(store, False)
     email = waiting_email(store)
@@ -625,7 +633,12 @@ def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, process
         assert processes("-c", MAIL_SETTINGS, str(server.server_address[1])).wait(60) == 0
         change(store, email, next_at=datetime.now(UTC))
         second = openalgo(processes)
-        until(lambda: delivery(store) == ("DELIVERED", 2))
+        try:
+            until(lambda: delivery(store) == ("DELIVERED", 2), 55)
+        except AssertionError:
+            print(f"Name lookup {lookup:.0f} s, delivery {delivery(store)}, {server.received}")
+            print(max(tmp_path.glob("process-*.log")).read_text(errors="replace")[-3000:])
+            raise
         until(lambda: health(store)["status"] == "STOPPED")
         until(lambda: workers_of(second) == [], 10)
         time.sleep(5)
