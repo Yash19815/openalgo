@@ -25,12 +25,19 @@ fix, live in [docs/releases](releases/).
 - **New settings apply to every message not yet being sent.** A message can no longer go out
   with the old token or channel after you save. One that is being sent at that moment
   cannot be recalled.
+- **Turning Discord off no longer strands critical alert emails.** When Discord refused a
+  critical alert, its email is still sent after you turn Discord off or restart. The message
+  service keeps running for it, the page says "Running for emails only", and it stops
+  once none is left. Nothing goes to Discord meanwhile, including reports asked for there.
+- **A permission check counts only from the active service.** One that was replaced, stopped
+  or asleep during the check can no longer store its result.
 - **Turning a category off still counts only for new events.** Messages of that category that
   are already waiting are sent, as before.
 - **The Discord page says whether the service is running**, who started it, when it was
   last seen, and why it is not running.
 - Message wording, channels, commands and trading did not change, and the database needs
-  no change. It has been tested without a real Discord server. Details:
+  no change. Discord delivery was tried once on Windows with a real server. The critical
+  alert email has not been tried with a real mail account. Details:
   [Discord guide](nifty-algo/DISCORD_INTEGRATION.md).
 
 ### NIFTY algo: Discord messages you can read

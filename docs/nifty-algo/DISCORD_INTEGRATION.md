@@ -43,7 +43,8 @@ the browser, events, reports or provider-error payloads.
 
 Messages are sent by a process of their own, `services/nifty_algo/notification_worker.py`.
 OpenAlgo starts it while Discord is turned on and stops it when you turn Discord off or
-stop OpenAlgo. This works with `uv run app.py` on Windows and with gunicorn and Docker on
+stop OpenAlgo. Critical alert emails that are still waiting are finished first, as
+described under "When Discord is turned off". This works with `uv run app.py` on Windows and with gunicorn and Docker on
 Linux. It never delays startup or trading.
 
 - **If it stops unexpectedly**, OpenAlgo starts it again after 2 seconds, then 10, 30 and
@@ -62,8 +63,8 @@ uv run --no-sync python -m services.nifty_algo.notification_worker --user YOUR_U
 ```
 
 `--once` runs one cycle. OpenAlgo never stops a service it did not start: one that you
-started by hand keeps running when Discord is turned off, and sends nothing until it is
-turned on again. While it runs, OpenAlgo starts no second one.
+started by hand keeps running when Discord is turned off. It then sends waiting critical
+alert emails and nothing to Discord until it is turned on again. While it runs, OpenAlgo starts no second one.
 
 **Only one service sends at a time.** The active one holds a lease in its heartbeat row,
 renews it every cycle and loses it 30 seconds after it stops renewing. Any other one waits.
@@ -71,6 +72,24 @@ The lease is checked again inside the transaction that claims a message. The lea
 prove that a message was not sent: the claim does, as described under "Delivery and
 escalation". A message whose outcome is unknown after a takeover is held and never sent
 again by itself.
+
+## When Discord is turned off
+
+- **Nothing new goes to Discord.** Queued messages stay where they are, the permissions are
+  not checked, and a report someone asked for in Discord is not answered. Such a request
+  ends after 14 minutes, or is answered if you turn Discord on again before that.
+- **Critical alert emails that are already waiting are still sent.** They depend neither on
+  Discord being on or verified, nor on the saved Discord settings being valid. OpenAlgo
+  keeps the service running through every scheduled retry, also after a restart, and stops
+  it once no such email is left. The page then says "Running for emails only".
+- **An email stops waiting** when the mail server took it, when it failed five times, or
+  when its result is unknown. An unknown result is held and never sent again by itself.
+- **A critical message that was being sent to Discord when its worker died** keeps the
+  service running too. Its claim ends after 60 seconds and becomes one email, as before.
+- **No other email is added.** A critical alert that never reached a Discord attempt is not
+  emailed, and waits until Discord is on again.
+- With automatic start turned off, or a service started by hand, nothing above is started or
+  stopped by OpenAlgo.
 
 ## When settings change while messages are being sent
 
@@ -105,6 +124,11 @@ again by itself.
   press "Verify bot permissions".
 - **Not after a restart or an update.** The result belongs to the saved settings. A result
   for older settings never counts for newer ones.
+- **Only the active service stores what its own check found.** The lease, its expiry and the
+  settings revision are checked inside the transaction that stores the result. A service
+  that was replaced or stopped, or whose lease ran out during the check, stores nothing: not
+  a success, a problem or a failed attempt. The active one checks again. "Verify bot
+  permissions" needs no lease, and an automatic check never replaces its result.
 
 Without a running message service nothing is checked automatically. The page says so, and
 "Verify bot permissions" works without it.
@@ -267,7 +291,9 @@ and bounds network calls. HTTP clients are shared rather than created per send.
 
 ## External acceptance
 
-No external message or real Discord/Gmail integration test has been performed.
+The developer tests reach neither Discord nor Gmail. The owner reported one local run on
+Windows with a real Discord server: start, permission check, message delivery, turning
+Discord off and on, restart and Ctrl+C. The critical alert email has not been tried there.
 The HTTP command response deadline, real permissions, provider delivery, fallback,
 deployment supervision and operator receipt still need genuine validation.
 Mocked acknowledgements cannot establish exactly-once remote delivery. This is

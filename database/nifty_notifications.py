@@ -343,16 +343,19 @@ class NotificationStore(NotificationOperations):
         }
         row.verified_revision = row.revision
 
-    def record_discord_check(self, user_id, revision, result, now):
+    def record_discord_check(self, user_id, revision, result, now, *, owner):
         """What the worker's own check of ``revision`` found; None when Discord gave no answer.
 
-        Dropped when the settings were saved again or checked by hand meanwhile.
+        Dropped when the settings were saved again or checked by hand meanwhile, or
+        when the worker ``owner`` no longer holds the lease.
         """
         from database.nifty_algo_db import NiftyDiscordSettings
 
         now = self._notification_time(now)
         with self.sessions.begin() as db:
             self._lock(db, user_id)
+            if not self._holds_lease(db, user_id, owner, now):
+                return False
             row = db.get(NiftyDiscordSettings, user_id)
             if row is None or row.revision != revision or row.verified_revision == revision:
                 return False

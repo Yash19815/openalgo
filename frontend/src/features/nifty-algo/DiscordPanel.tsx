@@ -76,12 +76,16 @@ const PROBLEMS: Record<string, string> = {
     'The bot may not mention the critical alert role. Allow anyone to mention that role in Discord, or choose another role, then verify again.',
 }
 
-/** Why the sending service is not sending: a short status and what to do. */
+/** Why the sending service sends nothing to Discord: a short status and what to do. */
 const NOT_SENDING: Record<string, [string, string]> = {
   NOT_CONFIGURED: ['Not running', 'Discord is not set up yet. Save your Discord settings first.'],
   DISCORD_OFF: [
     'Not running',
     'Discord is turned off in the settings, so no messages are sent. Turn it on to start the sending service.',
+  ],
+  EMAILS_ONLY: [
+    'Running for emails only',
+    'Discord is turned off, so no Discord message is sent. The sending service only finishes the critical alert emails that are still waiting.',
   ],
   AUTOMATIC_START_OFF: [
     'Not running',
@@ -215,17 +219,18 @@ export function DiscordPanel() {
   const counts = Object.entries(query.data?.health?.counts ?? {})
   const reportCounts = Object.entries(query.data?.health?.private_report_counts ?? {})
   const worker = query.data?.health?.worker
-  const [workerStatus, workerAdvice] = worker?.operational
-    ? [
-        worker.started_by === 'OPENALGO'
-          ? 'Running, started by OpenAlgo'
-          : 'Running, started separately',
-        null,
-      ]
-    : (NOT_SENDING[worker?.reason ?? ''] ?? [
-        worker ? codeLabel(worker.status) : 'Not started',
-        null,
-      ])
+  const [workerStatus, workerAdvice] =
+    worker?.operational && worker.reason !== 'EMAILS_ONLY'
+      ? [
+          worker.started_by === 'OPENALGO'
+            ? 'Running, started by OpenAlgo'
+            : 'Running, started separately',
+          null,
+        ]
+      : (NOT_SENDING[worker?.reason ?? ''] ?? [
+          worker ? codeLabel(worker.status) : 'Not started',
+          null,
+        ])
   const checking = isChecking(query.data)
   const incidents = (query.data?.incidents ?? []).filter(
     (row) => row.severity === 'CRITICAL' && row.status !== 'RESOLVED'

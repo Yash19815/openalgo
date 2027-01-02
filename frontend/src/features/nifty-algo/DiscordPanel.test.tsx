@@ -225,6 +225,21 @@ it.each([
   expect(document.body).not.toHaveTextContent(reason)
 })
 
+it.each([
+  'OPENALGO',
+  'SEPARATELY',
+])('does not show a service that only finishes emails as sending to Discord: %s', async (started_by) => {
+  const off = { configuration: { ...center().settings.configuration, enabled: false } }
+  answer(state(null, { operational: true, reason: 'EMAILS_ONLY', started_by }, off))
+  view()
+  expect(await screen.findByText('Running for emails only')).toBeInTheDocument()
+  expect(
+    screen.getByText(/Discord is turned off, so no Discord message is sent/)
+  ).toHaveTextContent('critical alert emails that are still waiting')
+  expect(screen.queryByText(/Running, started/)).not.toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent('EMAILS_ONLY')
+})
+
 it('shows the check after a save and then its result without a refresh', async () => {
   answer(state('VERIFIED', RUNNING), state('WAITING', RUNNING), state('VERIFIED', RUNNING))
   view()

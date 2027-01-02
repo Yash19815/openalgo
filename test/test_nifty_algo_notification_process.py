@@ -10,12 +10,14 @@ import os
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +25,7 @@ import psutil
 import pytest
 
 from database.engine_factory import create_db_engine
-from database.nifty_algo_db import NiftyStore
+from database.nifty_algo_db import NiftyNotificationDelivery, NiftyStore
 from services.nifty_algo import notification_process
 from services.nifty_algo.notification_process import (
     RESTART_DELAYS,
@@ -103,6 +105,34 @@ def turn(store, enabled):
     store.verify_discord_configuration(
         USER, saved["revision"], {"ready": True, "errors": [], "bot_id": APP}, now
     )
+
+
+def waiting_email(store, **values):
+    """A critical alert that Discord refused: its email is queued. Returns its id."""
+    now = datetime.now(UTC)
+    with store.sessions.begin() as db:
+        row = NiftyNotificationDelivery(
+            user_id=USER,
+            event_id=900,
+            destination="email_fallback",
+            envelope={"schema_version": 1, "severity": "CRITICAL", "code": "STALE_DATA"},
+            **{"status": "PENDING", "attempts": 0, "next_at": now, **values},
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(row)
+        db.flush()
+        return row.id
+
+
+def change(store, delivery_id, **values):
+    with store.sessions.begin() as db:
+        db.query(NiftyNotificationDelivery).filter_by(id=delivery_id).update(values)
+
+
+def delivery(store):
+    (row,) = store.notifications(USER)
+    return row["status"], row["attempts"]
 
 
 def until(condition, seconds=40):
@@ -236,6 +266,57 @@ def test_turning_discord_on_starts_one_worker_and_turning_it_off_stops_it(store,
     turn(store, True)
     supervisor.reconcile()
     assert proc(supervisor) not in (None, started)
+
+
+def test_turning_discord_off_keeps_the_worker_until_the_critical_emails_are_done(store, supervisor):
+    """One worker through every retry: it is neither stopped nor started meanwhile."""
+    turn(store, True)
+    supervisor.reconcile()
+    started = proc(supervisor)
+    email = waiting_email(store)
+    turn(store, False)
+    now = datetime.now(UTC)
+    for state in (
+        {"status": "PENDING"},
+        {"status": "DISPATCHING", "claimed_until": now + timedelta(seconds=60)},
+        {"status": "RETRY", "next_at": now + timedelta(hours=1)},
+        {"status": "DISPATCHING", "claimed_until": now - timedelta(seconds=60)},
+    ):
+        change(store, email, **state)
+        for _ in range(3):
+            supervisor.clock.now += 20
+            supervisor.reconcile()
+            assert proc(supervisor) is started and started.poll() is None
+    change(store, email, status="DELIVERED")
+    supervisor.reconcile()
+    until(lambda: started.poll() is not None)
+    for _ in range(3):
+        supervisor.clock.now += 20
+        supervisor.reconcile()
+        assert proc(supervisor) is None
+
+
+@pytest.mark.parametrize("status", ["DELIVERED", "AMBIGUOUS", "DEAD"])
+def test_a_finished_email_starts_no_worker_while_discord_is_off(store, supervisor, status):
+    turn(store, False)
+    waiting_email(store, status=status)
+    supervisor.reconcile()
+    assert proc(supervisor) is None
+
+
+def test_openalgo_started_with_discord_off_and_a_waiting_email_starts_one(store, supervisor):
+    turn(store, False)
+    waiting_email(store, status="RETRY", next_at=datetime.now(UTC) + timedelta(hours=1))
+    supervisor.reconcile()
+    assert proc(supervisor) is not None
+
+
+def test_a_worker_started_by_hand_sends_the_waiting_emails_alone(store, supervisor):
+    turn(store, False)
+    waiting_email(store)
+    store.heartbeat_notification_worker(USER, "manual", datetime.now(UTC))
+    supervisor.reconcile()
+    assert proc(supervisor) is None
 
 
 def test_a_worker_that_ignores_the_request_is_killed_after_the_limit(
@@ -372,7 +453,17 @@ def test_the_reason_a_worker_is_not_running(store, supervisor, monkeypatch):
     assert reason() == "NOT_CONFIGURED"
     turn(store, False)
     assert reason() == "DISCORD_OFF"
+    email = waiting_email(store)
+    assert reason() == "STARTING"
+    store.heartbeat_notification_worker(USER, "other", datetime.now(UTC))
+    assert reason() == "EMAILS_ONLY"
+    change(store, email, status="DELIVERED")
+    assert reason() is None
+    change(store, email, status="RETRY")
     turn(store, True)
+    assert reason() is None
+    change(store, email, status="DELIVERED")
+    store.heartbeat_notification_worker(USER, "other", datetime.now(UTC), "STOPPED")
     assert reason() == "STARTING"
     supervisor.reconcile()
     assert reason() == "STARTING"
@@ -395,6 +486,15 @@ def test_the_page_is_told_the_reason(store, client):
     login(client)
     worker = client.get("/api/nifty-algo/discord").json["data"]["health"]["worker"]
     assert worker["reason"] == "NOT_CONFIGURED" and not worker["operational"]
+
+
+def test_the_page_is_told_when_only_emails_are_sent(store, client):
+    turn(store, False)
+    waiting_email(store)
+    store.heartbeat_notification_worker(USER, "manual", datetime.now(UTC))
+    login(client)
+    worker = client.get("/api/nifty-algo/discord").json["data"]["health"]["worker"]
+    assert worker["operational"] and worker["reason"] == "EMAILS_ONLY"
 
 
 # --- real OpenAlgo-side and worker processes -----------------------------------
@@ -456,6 +556,83 @@ def test_turning_discord_on_and_off_while_openalgo_runs(store, processes):
     until(lambda: health(store)["status"] == "STOPPED")
     until(lambda: ended(children), 5)
     assert app.poll() is None
+
+
+class MailServer(socketserver.ThreadingTCPServer):
+    """Accepts any mail on a local port."""
+
+    allow_reuse_address = daemon_threads = True
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            def say(text):
+                self.wfile.write(text.encode() + b"\r\n")
+
+            say("220 ready")
+            for line in self.rfile:
+                command = line.split(b" ")[0].strip().upper()
+                if command == b"EHLO":
+                    say("250-local")
+                    say("250 AUTH PLAIN")
+                elif command == b"AUTH":
+                    say("235 accepted")
+                elif command == b"DATA":
+                    say("354 go on")
+                    body = b"".join(iter(self.rfile.readline, b".\r\n"))
+                    self.server.received.append(body.decode())
+                    say("250 accepted")
+                elif command == b"QUIT":
+                    say("221 bye")
+                    return
+                else:
+                    say("250 ok")
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        self.received = []
+
+
+MAIL_SETUP = f"""
+from database import settings_db, user_db
+settings_db.init_db()
+user_db.init_db()
+user_db.add_user({USER!r}, "trader@example.com", "Test-only-1!", is_admin=True)
+"""
+MAIL_SETTINGS = """
+import sys
+from database.settings_db import set_smtp_settings
+set_smtp_settings(
+    "127.0.0.1", int(sys.argv[1]), "test-only", "test-only-password", False, "bot@example.com"
+)
+"""
+
+
+def test_waiting_emails_are_sent_after_a_restart_with_discord_off(store, processes):
+    """The real worker and its real mail path, against a mail server on this computer."""
+    assert processes("-c", MAIL_SETUP).wait(60) == 0
+    turn(store, False)
+    email = waiting_email(store)
+    first = openalgo(processes)
+    until(lambda: delivery(store) == ("RETRY", 1))  # No mail settings are saved yet.
+    children = workers_of(first)
+    time.sleep(5)
+    assert children and workers_of(first) == children and not ended(children)
+    ctrl_c(first)
+    first.wait(20)
+    until(lambda: ended(children), 5)
+    with MailServer() as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        assert processes("-c", MAIL_SETTINGS, str(server.server_address[1])).wait(60) == 0
+        change(store, email, next_at=datetime.now(UTC))
+        second = openalgo(processes)
+        until(lambda: delivery(store) == ("DELIVERED", 2))
+        until(lambda: health(store)["status"] == "STOPPED")
+        until(lambda: workers_of(second) == [], 10)
+        time.sleep(5)
+        assert second.poll() is None and workers_of(second) == []
+        server.shutdown()
+    (message,) = server.received
+    assert "trader@example.com" in message and "STALE_DATA" in message
 
 
 def test_automatic_start_turned_off_starts_nothing(store, processes):

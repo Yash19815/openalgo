@@ -6,9 +6,16 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from database import sqlite_lock_deadline
-from database.nifty_algo_db import NiftyDiscordSettings, NiftyStore, StateConflict
+from database.nifty_algo_db import (
+    NiftyDiscordReportRequest,
+    NiftyDiscordSettings,
+    NiftyNotificationDelivery,
+    NiftyStore,
+    StateConflict,
+)
 from services.nifty_algo.discord_bot import DiscordREST, DiscordSettings
 from services.nifty_algo.notification_worker import NotificationWorker
 from test.test_nifty_algo_discord import (
@@ -19,6 +26,7 @@ from test.test_nifty_algo_discord import (
     configured,
     critical,
 )
+from test.test_nifty_algo_discord_old_events import queue
 from test.test_nifty_algo_notification_completion import report_interaction
 from test.test_nifty_algo_paper_executor import NOW, USER
 from test.test_nifty_algo_safety_center import client as client
@@ -475,3 +483,454 @@ def test_which_users_need_a_worker(store):
     assert store.notification_worker_targets(NOW + timedelta(seconds=31)) == {USER: False}
     store.heartbeat_notification_worker(USER, "manual", NOW, "STOPPED")
     assert store.notification_worker_targets(NOW) == {USER: False}
+
+
+# --- the critical email fallback while Discord is off ---------------------------
+
+ACCEPTED = {"outcome": "DELIVERED", "code": "SMTP_ACCEPTED"}
+NO_MAIL_SETUP = {"outcome": "RETRY", "code": "SMTP_NOT_CONFIGURED", "retry_after": 60}
+UNKNOWN = {"outcome": "AMBIGUOUS", "code": "SMTP_UNKNOWN"}
+
+
+def discord_off(store):
+    saved(store, store.discord_configuration(USER)["revision"], enabled=False)
+
+
+def failed_alert(store, worker):
+    """A critical alert that Discord refused: its email fallback is queued."""
+    configured(store)
+    critical(store)
+    failing = worker()
+    failing.transport.send.return_value = {"outcome": "DEAD", "code": "HTTP_403"}
+    failing.tick()
+    failing.close()
+    assert email(store)["status"] == "PENDING"
+
+
+def email(store):
+    rows = [r for r in store.notifications(USER) if r["destination"] == "email_fallback"]
+    assert len(rows) <= 1
+    return rows[0] if rows else None
+
+
+def needed(store, now):
+    """Whether OpenAlgo keeps a worker for the user."""
+    return USER in store.notification_worker_targets(now)
+
+
+def test_a_waiting_critical_email_keeps_a_worker_until_it_is_sent(store, worker, clock):
+    failed_alert(store, worker)
+    discord_off(store)
+    assert store.notification_worker_targets(NOW) == {USER: False}
+    sender = worker()
+    assert sender.tick()["status"] == "DELIVERED"
+    assert sender.email.call_count == 1 and sender.transport.mock_calls == []
+    assert email(store)["status"] == "DELIVERED"
+    assert store.notification_worker_targets(clock()) == {}
+
+
+def test_a_scheduled_email_retry_keeps_the_worker_through_the_whole_wait(store, worker, clock):
+    failed_alert(store, worker)
+    discord_off(store)
+    sender = worker()
+    sender.email.side_effect = [NO_MAIL_SETUP, NO_MAIL_SETUP, ACCEPTED]
+    for _ in range(2):
+        sender.tick()
+        for _ in range(5):
+            assert needed(store, clock())
+            clock.forward(10)
+            sender.tick()
+        clock.forward(10)
+    assert sender.email.call_count == 2 and needed(store, clock())
+    sender.tick()
+    assert sender.email.call_count == 3 and not needed(store, clock())
+    assert sender.transport.mock_calls == []
+
+
+def test_an_email_that_is_refused_to_the_end_keeps_no_worker(store, worker, clock):
+    failed_alert(store, worker)
+    discord_off(store)
+    sender = worker()
+    sender.email.return_value = NO_MAIL_SETUP
+    for _ in range(40):
+        sender.tick()
+        clock.forward(20)
+    assert sender.email.call_count == 5
+    assert email(store)["status"] == "DEAD" and not needed(store, clock())
+
+
+def test_discord_turned_off_while_an_email_is_being_sent(store, worker, clock):
+    failed_alert(store, worker)
+    sender = worker()
+
+    def turned_off_meanwhile(_claim):
+        discord_off(store)
+        assert email(store)["status"] == "DISPATCHING" and needed(store, clock())
+        return ACCEPTED
+
+    sender.email.side_effect = turned_off_meanwhile
+    sender.tick()
+    assert email(store)["status"] == "DELIVERED" and not needed(store, clock())
+    sender.tick()
+    assert sender.email.call_count == 1
+
+
+def test_an_abandoned_email_is_held_and_then_keeps_no_worker(store, worker, clock):
+    failed_alert(store, worker)
+    discord_off(store)
+    old, new = worker(), worker()
+    old.email.side_effect = Killed
+    with pytest.raises(Killed):
+        old.tick()
+    for _ in range(3):
+        assert needed(store, clock())
+        clock.forward(20)
+        new.tick()
+    clock.forward(1)
+    new.tick()
+    assert email(store)["status"] == "AMBIGUOUS" and not needed(store, clock())
+    assert not new.email.called
+
+
+def test_an_abandoned_critical_discord_message_still_becomes_one_email(store, worker, clock):
+    """The worker died while sending, then Discord was turned off. Nothing new: this
+    recovery exists already, but it needs a worker."""
+    configured(store)
+    critical(store)
+    old, new = worker(), worker()
+    old.transport.send.side_effect = Killed
+    with pytest.raises(Killed):
+        old.tick()
+    discord_off(store)
+    for _ in range(3):
+        assert needed(store, clock())
+        clock.forward(20)
+        new.tick()
+    assert alert(store)["status"] == "AMBIGUOUS" and email(store)["status"] == "DELIVERED"
+    assert new.email.call_count == 1 and new.transport.mock_calls == []
+    assert not needed(store, clock())
+
+
+def test_an_email_with_an_unknown_outcome_is_never_sent_again(store, worker, clock):
+    failed_alert(store, worker)
+    discord_off(store)
+    sender = worker()
+    sender.email.return_value = UNKNOWN
+    for _ in range(20):
+        sender.tick()
+        clock.forward(20)
+    sender.close()
+    worker().tick()
+    assert sender.email.call_count == 1 and email(store)["status"] == "AMBIGUOUS"
+    assert not needed(store, clock())
+
+
+def test_messages_that_only_discord_could_send_keep_no_worker(store, worker):
+    configured(store)
+    queue(store, at=NOW)
+    queue(store, at=NOW, event_id=901, severity="CRITICAL", destination="critical-alerts")
+    queue(store, at=NOW, event_id=902)
+    with store.sessions.begin() as db:
+        db.query(NiftyNotificationDelivery).filter_by(event_id=902).update(
+            {"status": "DISPATCHING", "claimed_until": NOW + timedelta(seconds=60)}
+        )
+    discord_off(store)
+    assert store.notification_worker_targets(NOW) == {}
+
+
+def test_another_users_waiting_email_keeps_no_worker_here(store, worker):
+    failed_alert(store, worker)
+    discord_off(store)
+    with store.sessions.begin() as db:
+        db.query(NiftyNotificationDelivery).update({"user_id": "someone-else"})
+    assert store.notification_worker_targets(NOW) == {}
+
+
+def test_discord_is_asked_nothing_while_it_is_off(store, worker, clock):
+    """Queued messages, a critical alert, a report request and the permission check."""
+    failed_alert(store, worker)
+    settings = DiscordSettings.model_validate(configuration())
+    command_response(store, USER, settings, report_interaction(), NOW)
+    queue(store, at=NOW, event_id=901)
+    queue(store, at=NOW, event_id=902, severity="CRITICAL", destination="critical-alerts")
+    discord_off(store)
+    sender = worker()
+    for _ in range(50):
+        sender.tick()
+        clock.forward(20)
+    assert sender.transport.mock_calls == [] and sender.email.call_count == 1
+    with store.sessions() as db:
+        request = db.query(NiftyDiscordReportRequest).one()
+        assert request.status == "EXPIRED" and request.token_encrypted is None
+
+
+def test_discord_turned_off_right_before_the_check_asks_nothing(store, worker):
+    """The save lands between the worker's reads of the settings."""
+    saved(store)
+    sender = worker()
+    read = sender.store.discord_configuration
+
+    def turned_off_after(*args, **kwargs):
+        found = read(*args, **kwargs)
+        sender.store.discord_configuration = read
+        discord_off(store)
+        return found
+
+    sender.store.discord_configuration = turned_off_after
+    sender._check_permissions(NOW)
+    if sender.check:
+        check_finished(sender)
+        # The check began with the settings as they were: on.
+        (asked,) = sender.transport.validate.call_args.args
+        assert asked.enabled
+    sender._check_permissions(NOW)
+    assert store.discord_configuration(USER)["check"] is None
+
+
+def test_two_workers_send_one_waiting_email_once(store, worker, clock):
+    """The second one takes the lease over right at the first one's claim."""
+    failed_alert(store, worker)
+    discord_off(store)
+    first, second = worker(), worker()
+    claim = first.store.claim_notification
+
+    def taken_over(*args, **kwargs):
+        assert second.tick()["status"] == "STANDBY"
+        clock.forward(31)
+        assert second.tick()["status"] == "DELIVERED"
+        return claim(*args, **kwargs)
+
+    first.store.claim_notification = taken_over
+    first.tick()
+    first.store.claim_notification = claim
+    first.tick()
+    assert (first.email.call_count, second.email.call_count) == (0, 1)
+
+
+def test_saved_settings_that_are_no_longer_valid_hold_up_no_email(store, worker):
+    failed_alert(store, worker)
+    queue(store, at=NOW, event_id=901)
+    with store.sessions.begin() as db:
+        row = db.get(NiftyDiscordSettings, USER)
+        row.configuration = {**row.configuration, "authorized_users": []}
+    sender = worker()
+    sender.tick()
+    sender.tick()
+    assert sender.email.call_count == 1 and sender.transport.mock_calls == []
+
+
+# --- a check result of a worker that lost its lease ------------------------------
+
+#: What a check can find; ``None`` is no answer from Discord.
+RESULTS = {"verified": READY, "problem": MISSING, "no answer": None}
+
+
+def verification(store):
+    with store.sessions() as db:
+        row = db.get(NiftyDiscordSettings, USER)
+        return row.revision, row.verified_revision, row.verification
+
+
+def answers(sender, result):
+    if result is None:
+        sender.transport.validate.side_effect = httpx.ConnectTimeout("no answer")
+    else:
+        sender.transport.validate.return_value = result
+
+
+def at_the_record(sender, change):
+    """Run ``change`` once, right before the worker stores what its check found."""
+    record = sender.store.record_discord_check
+
+    def raced(*args, **kwargs):
+        sender.store.record_discord_check = record
+        change()
+        return record(*args, **kwargs)
+
+    sender.store.record_discord_check = raced
+
+
+@pytest.mark.parametrize("result", RESULTS)
+def test_a_result_is_stored_only_by_the_current_owner(store, result):
+    saved(store)
+    store.record_discord_check(USER, 1, None, NOW, owner=None)
+    before = verification(store)
+    store.heartbeat_notification_worker(USER, "first", NOW)
+
+    def record(owner, now):
+        return store.record_discord_check(USER, 1, RESULTS[result], now, owner=owner)
+
+    later = NOW + timedelta(seconds=30)
+    assert not record("second", NOW)
+    assert not record("first", later)
+    store.heartbeat_notification_worker(USER, "first", NOW, "STOPPED")
+    assert not record("first", NOW)
+    store.heartbeat_notification_worker(USER, "second", later)
+    assert not record("first", later)
+    assert verification(store) == before
+    assert record("second", later)
+    assert verification(store) != before
+
+
+@pytest.mark.parametrize("result", RESULTS)
+def test_a_result_is_dropped_when_another_worker_takes_over_at_the_write(
+    store, worker, clock, result
+):
+    saved(store)
+    old, new = worker(), worker()
+    answers(old, RESULTS[result])
+    old.tick()
+    check_finished(old)
+    before = verification(store)
+
+    def taken_over():
+        clock.forward(31)
+        new.store.heartbeat_notification_worker(USER, new.owner, clock())
+
+    at_the_record(old, taken_over)
+    old.tick()
+    assert verification(store) == before
+    new.tick()
+    check_finished(new)
+    new.tick()
+    assert store.discord_configuration(USER)["verified"]
+
+
+def test_an_unreadable_token_is_not_recorded_by_a_replaced_worker(store, worker, clock):
+    saved(store)
+    with store.sessions.begin() as db:
+        db.get(NiftyDiscordSettings, USER).token_encrypted = "not readable"
+    old, new = worker(transport=None), worker(transport=None)
+    before = verification(store)
+
+    def taken_over():
+        clock.forward(31)
+        new.store.heartbeat_notification_worker(USER, new.owner, clock())
+
+    at_the_record(old, taken_over)
+    old.tick()
+    assert verification(store) == before
+    new.tick()
+    assert verification(store)[2]["errors"] == ["TOKEN_UNREADABLE"]
+
+
+@pytest.mark.parametrize("finished", [True, False])
+@pytest.mark.parametrize("result", RESULTS)
+def test_a_lease_that_ran_out_during_the_check_drops_its_result(
+    store, worker, clock, result, finished
+):
+    """The computer slept, say. Nobody else took the lease, so the worker gets it back."""
+    saved(store)
+    sender, release = worker(), threading.Event()
+    answers(sender, RESULTS[result])
+    if not finished:
+        sender.transport.validate.side_effect = lambda _settings: release.wait(30) and MISSING
+    sender.tick()
+    first, before = sender.check, verification(store)
+    if finished:
+        check_finished(sender)
+    clock.forward(31)
+    sender.transport.validate.side_effect, sender.transport.validate.return_value = None, READY
+    sender.tick()
+    release.set()
+    first.thread.join(10)
+    assert verification(store) == before and sender.check not in (None, first)
+    check_finished(sender)
+    sender.tick()
+    assert store.discord_configuration(USER)["verified"]
+
+
+def test_a_worker_that_was_replaced_and_returns_forgets_its_old_result(store, worker, clock):
+    """It never ran a cycle while the other one held the lease."""
+    saved(store)
+    old, new = worker(), worker()
+    answers(old, None)
+    answers(new, None)
+    old.tick()
+    check_finished(old)
+    clock.forward(31)
+    new.tick()
+    check_finished(new)
+    new.tick()
+    new.close()
+    between = verification(store)
+    assert between[2]["attempts"] == 1
+    old.tick()
+    assert verification(store) == between
+
+
+def test_new_settings_and_a_takeover_at_the_same_write(store, worker, clock):
+    saved(store)
+    old, new = worker(), worker()
+    old.tick()
+    check_finished(old)
+
+    def both():
+        saved(store, 1)
+        clock.forward(31)
+        new.store.heartbeat_notification_worker(USER, new.owner, clock())
+
+    at_the_record(old, both)
+    old.tick()
+    assert verification(store) == (2, None, None)
+    new.transport.validate.return_value = MISSING
+    new.tick()
+    check_finished(new)
+    new.tick()
+    assert store.discord_configuration(USER)["check"] == "PROBLEMS"
+
+
+def test_the_lease_cannot_change_between_its_check_and_the_write(store, worker):
+    saved(store)
+    sender, refused = worker(), []
+    sender.tick()
+    check_finished(sender)
+    holds = sender.store._holds_lease
+
+    def another_writer_first(*args, **kwargs):
+        found = holds(*args, **kwargs)
+        with sqlite_lock_deadline(0.2), pytest.raises(OperationalError):
+            NiftyStore(store.engine).heartbeat_notification_worker(USER, sender.owner, NOW)
+        refused.append(True)
+        return found
+
+    sender.store._holds_lease = another_writer_first
+    sender._check_permissions(NOW)
+    sender.store._holds_lease = holds
+    assert refused == [True] and store.discord_configuration(USER)["verified"]
+
+
+@pytest.mark.parametrize("automatic", RESULTS)
+@pytest.mark.parametrize("by_hand", [READY, MISSING])
+def test_a_check_by_hand_works_without_a_lease_and_stays(store, worker, automatic, by_hand):
+    saved(store)
+    sender = worker()
+    answers(sender, RESULTS[automatic])
+    sender.tick()
+    check_finished(sender)
+    at_the_record(sender, lambda: store.verify_discord_configuration(USER, 1, by_hand, NOW))
+    sender.tick()
+    sender.tick()
+    assert store.discord_configuration(USER)["verified"] is by_hand["ready"]
+    assert sender.transport.validate.call_count == 1
+    with pytest.raises(StateConflict):
+        store.verify_discord_configuration(USER, 2, READY, NOW)
+
+
+def test_a_single_cycle_keeps_the_lease_while_it_waits_for_a_slow_check(store, worker, clock):
+    saved(store)
+    sender, release = worker(), threading.Event()
+    sender.transport.validate.side_effect = lambda _settings: release.wait(30) and READY
+    sender.tick()
+    join = sender.check.thread.join
+
+    def wait(_seconds):
+        clock.forward(10)
+        if clock() >= NOW + timedelta(seconds=45):
+            release.set()
+            join(10)
+
+    sender.check.thread.join = wait
+    sender.finish_check()
+    assert store.discord_configuration(USER)["verified"]
+    assert sender.transport.validate.call_count == 1

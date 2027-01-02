@@ -228,9 +228,7 @@ def report_request(store):
         return found.status, found.attempts, found.claim_token
 
 
-@pytest.mark.parametrize(
-    "updates", [{}, {"authorized_users": ["100000000000000009"]}, {"enabled": False}]
-)
+@pytest.mark.parametrize("updates", [{}, {"authorized_users": ["100000000000000009"]}])
 def test_a_report_request_is_answered_by_the_new_settings(
     store, sender, discord, monkeypatch, updates
 ):
@@ -249,6 +247,16 @@ def test_a_report_request_is_answered_by_the_new_settings(
     assert discord.edits == [(NEW_TOKEN, "Report not available")]
     assert report_request(store)[:2] == ("DELIVERED", 1)
     assert ("no longer allowed" in texts[0]) is bool(updates)
+
+
+def test_a_report_request_waits_while_discord_is_off(store, sender, discord, clock):
+    request_report(store)
+    at_the_claim(sender, lambda: save(store, enabled=False), method="claim_discord_report")
+    verified_cycles(sender)
+    assert discord.edits == [] and report_request(store) == ("PENDING", 0, None)
+    clock.forward(14 * 60)
+    sender.tick()
+    assert discord.edits == [] and report_request(store)[0] == "EXPIRED"
 
 
 def test_a_report_answer_already_started_is_not_sent_again(store, sender, discord):

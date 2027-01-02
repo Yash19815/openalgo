@@ -1,8 +1,9 @@
 """Runs the NIFTY notification worker as a child process of OpenAlgo.
 
-One thread of its own looks every two seconds at who has Discord turned on. It
-shares nothing with the trading scheduler, the thread pools or the protection
-jobs, and nothing waits for it.
+One thread of its own looks every two seconds at who has Discord turned on, or has
+a critical email still to be sent after Discord was turned off. It shares nothing
+with the trading scheduler, the thread pools or the protection jobs, and nothing
+waits for it.
 
 Only a child this process started is ever stopped, and only through its handle.
 Which of several workers sends is decided by the lease in the database, so a
@@ -198,12 +199,17 @@ def start_notification_worker(app):
 
 
 def worker_reason(supervisor, user_id, settings, health):
-    """Why no worker is sending for ``user_id``; None while one is."""
+    """Why no worker is sending to Discord for ``user_id``; None while one is."""
+    emails_only = (
+        settings is not None
+        and not settings["configuration"]["enabled"]
+        and health["emails_waiting"]
+    )
     if health["operational"]:
-        return None
+        return "EMAILS_ONLY" if emails_only else None
     if settings is None:
         return "NOT_CONFIGURED"
-    if not settings["configuration"]["enabled"]:
+    if not settings["configuration"]["enabled"] and not emails_only:
         return "DISCORD_OFF"
     if health.get("heartbeat_current"):
         return "LAST_CYCLE_FAILED"

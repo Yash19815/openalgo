@@ -9,7 +9,7 @@ import threading
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from database.nifty_notification_ops import OPENALGO_OWNER
+from database.nifty_notification_ops import LEASE, OPENALGO_OWNER
 from utils.logging import get_logger
 
 from .discord_bot import DiscordREST, DiscordSettings, message_payload
@@ -49,28 +49,39 @@ class NotificationWorker:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.owner = ((OPENALGO_OWNER if with_openalgo else "") + uuid4().hex)[:32]
         self.check = None
+        self.renewed_at = datetime.min.replace(tzinfo=UTC)
+
+    def _renew(self, status="RUNNING"):
+        """Take or renew the lease. False while another worker holds it."""
+        now = self.clock()
+        held = self.store.heartbeat_notification_worker(self.user_id, self.owner, now, status)
+        if not held or now - self.renewed_at >= LEASE:
+            # A check begun under a lease that was lost since does not count.
+            self.check = None
+        self.renewed_at = now
+        return held
 
     def tick(self):
-        if not self.store.heartbeat_notification_worker(self.user_id, self.owner, self.clock()):
-            # Another worker is the sender. Its checks count, not one begun here before.
-            self.check = None
+        if not self._renew():
             return {"status": "STANDBY"}
         try:
             self._check_permissions(self.clock())
             result = self._dispatch()
             self._report_due()
-            self.store.heartbeat_notification_worker(
-                self.user_id,
-                self.owner,
-                self.clock(),
-                "IDLE" if result["status"] == "IDLE" else "RUNNING",
-            )
+            self._renew("IDLE" if result["status"] == "IDLE" else "RUNNING")
             return result
         except Exception:
-            self.store.heartbeat_notification_worker(
-                self.user_id, self.owner, self.clock(), "ERROR"
-            )
+            self._renew("ERROR")
             raise
+
+    def finish_check(self):
+        """Wait for a check that no later cycle collects, and keep the lease meanwhile."""
+        for _ in range(12):
+            if self.check is None:
+                return
+            self.check.thread.join(5)
+            if self._renew():
+                self._check_permissions(self.clock())
 
     def close(self):
         self.store.heartbeat_notification_worker(self.user_id, self.owner, self.clock(), "STOPPED")
@@ -80,23 +91,22 @@ class NotificationWorker:
         if self.check is not None:
             if not self.check.thread.is_alive():
                 self.store.record_discord_check(
-                    self.user_id, self.check.revision, self.check.answer, now
+                    self.user_id, self.check.revision, self.check.answer, now, owner=self.owner
                 )
                 self.check = None
             return
-        configuration = self.store.discord_configuration(self.user_id)
+        # One read: the token, the revision and whether Discord is on belong together.
+        configuration = self.store.discord_configuration(self.user_id, secrets=True)
         if configuration is None or configuration["check"] not in ("WAITING", "UNREACHABLE"):
             return
         retry_at = (configuration["verification"] or {}).get("retry_at")
         if retry_at and now < datetime.fromisoformat(retry_at):
             return
-        # Read again with the token: it belongs to the revision read with it.
-        configuration = self.store.discord_configuration(self.user_id, secrets=True)
         if not configuration["token"]:
             # The encryption keys changed. Raising here would hold up the email fallback.
             unreadable = {"ready": False, "errors": ["TOKEN_UNREADABLE"]}
             self.store.record_discord_check(
-                self.user_id, configuration["revision"], unreadable, now
+                self.user_id, configuration["revision"], unreadable, now, owner=self.owner
             )
             return
         self.check = PermissionCheck(
@@ -110,22 +120,26 @@ class NotificationWorker:
         configuration = self.store.discord_configuration(self.user_id, secrets=True)
         if configuration is None:
             return {"status": "NOT_CONFIGURED"}
-        if configuration.get("invalid"):
-            # Revoked or corrupt stored settings: send nothing, keep records durable.
-            return {"status": "CONFIGURATION_INVALID"}
-        settings = DiscordSettings.model_validate(configuration["configuration"])
-        self.store.project_discord_notifications(self.user_id, now)
-        self.store.project_shadow_notifications(self.user_id, now)
-        self.store.project_routine_digests(self.user_id, now)
-        self.store.schedule_incident_reminders(self.user_id, now)
-        discord_ready = settings.enabled and configuration["verified"]
+        invalid = configuration["invalid"]
+        if not invalid:
+            settings = DiscordSettings.model_validate(configuration["configuration"])
+            self.store.project_discord_notifications(self.user_id, now)
+            self.store.project_shadow_notifications(self.user_id, now)
+            self.store.project_routine_digests(self.user_id, now)
+            self.store.schedule_incident_reminders(self.user_id, now)
         claim = self.store.claim_notification(
             self.user_id,
             now=self.clock(),
             owner=self.owner,
             revision=configuration["revision"],
+            # Revoked or corrupt stored settings: nothing goes to Discord, and its
+            # messages stay durable. A critical email does not depend on them.
+            email_only=invalid,
         )
         if claim is None:
+            if invalid:
+                return {"status": "CONFIGURATION_INVALID"}
+            discord_ready = settings.enabled and configuration["verified"]
             return {"status": "IDLE" if discord_ready else "CONFIGURATION_NOT_VERIFIED"}
         if claim["destination"] == "email_fallback":
             result = self.email(claim) if self.email else self._email(claim)
@@ -312,10 +326,8 @@ def main():
         while not told_to_stop():
             try:
                 worker.tick()
-                if args.once and worker.check is not None:
-                    # No later cycle collects the answer.
-                    worker.check.thread.join(60)
-                    worker._check_permissions(worker.clock())
+                if args.once:
+                    worker.finish_check()
             except Exception as error:
                 # Provider errors cannot print credentials or untrusted response bodies.
                 log_failure(logger, "NIFTY notification cycle; durable records retained", error)
