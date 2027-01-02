@@ -170,6 +170,21 @@ def test_a_mixed_change_runs_the_union(jobs_for):
     assert mixed == NIFTY | FRONTEND
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "services/nifty_algo/notification_process.py",
+        "services/nifty_algo/notification_worker.py",
+        "test/test_nifty_algo_notification_lease.py",
+        "test/test_nifty_algo_notification_process.py",
+        "test/test_nifty_algo_notification_settings_race.py",
+    ],
+)
+def test_the_message_service_is_also_tested_on_windows(jobs_for, path):
+    jobs = jobs_for(path)
+    assert NIFTY <= jobs and {"gthread-platforms", "gthread-migration"} <= jobs
+
+
 # --- full CI ------------------------------------------------------------------
 
 

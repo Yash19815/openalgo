@@ -460,6 +460,7 @@ def send_email(
     attachments=None,
     timeout=None,
     redact=False,
+    skip_name_lookup=False,
 ):
     """
     Generic email sending function.
@@ -480,6 +481,9 @@ def send_email(
             only, never addresses or server text, and a failure result gains
             ``error_type`` and ``retry_safe``. Retry is safe only when transmission
             has not started or the server explicitly rejected the message.
+        skip_name_lookup (bool): Do not look up this computer's own name first, as
+            smtplib does. No timeout covers that lookup, it took 70 seconds on one
+            macOS host, and its answer is not used: every EHLO here names itself.
 
     Returns:
         dict: Result dictionary with success status and message
@@ -543,6 +547,10 @@ def send_email(
 
         context = mail_tls_context()
         bound = {"timeout": timeout} if timeout is not None else _smtp_timeout_kwargs()
+        if skip_name_lookup:
+            bound["local_hostname"] = (
+                smtp_settings.get("smtp_helo_hostname") or smtp_settings["smtp_server"]
+            )
 
         # Choose connection method based on port
         if smtp_port == 465:

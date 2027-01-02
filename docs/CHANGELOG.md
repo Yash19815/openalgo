@@ -8,6 +8,47 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### NIFTY algo: Discord messages without a second terminal
+
+- **OpenAlgo now starts and stops the Discord message service by itself.** It runs while
+  Discord is turned on, restarts after a failure, and ends with OpenAlgo. This works with
+  `uv run app.py` on Windows and with the server and Docker installs on Linux.
+- **If you start the service yourself today, you can stop doing that.** If you keep it,
+  OpenAlgo leaves it alone and starts no second one. To turn the automatic start off, set
+  `NIFTY_DISCORD_WORKER_AUTOSTART = 'FALSE'` in `.env` and restart.
+- **Only one message service sends at a time.** A second one for the same user now waits,
+  where both used to send. After a crash, another one takes over within about 30 seconds.
+- **Bot permissions are checked by themselves after you save.** The Discord page shows
+  "Checking permissions" and then the result, or what to fix in Discord. If Discord cannot
+  be reached, OpenAlgo tries again, at most 15 minutes apart. A restart or an update needs
+  no new check.
+- **New settings apply to every message not yet being sent.** A message can no longer go out
+  with the old token or channel after you save. One that is being sent at that moment
+  cannot be recalled.
+- **Turning Discord off no longer strands critical alert emails.** When Discord refused a
+  critical alert, its email is still sent after you turn Discord off or restart. The message
+  service keeps running for it, the page says "Running for emails only", and it stops
+  once none is left. Nothing goes to Discord meanwhile, including reports asked for there.
+- **Fixed: a critical alert email that the mail server refused was recorded as sent.** With
+  a wrong SMTP password, for example, the email was lost and nothing said so. It is now
+  tried up to five times over about 15 minutes, and the Discord page shows the reason and
+  what to check. An email that may have been sent is held as "Not confirmed" and never sent
+  twice. "Delivered" means that the mail server accepted it, not that it reached you.
+  Records from before this update are not corrected.
+- **Fixed: on some Macs an accepted critical alert email was recorded as not confirmed.**
+  Finding the name of the computer could take longer than a minute. This email no longer
+  waits for it.
+- **A permission check counts only from the active service.** One that was replaced, stopped
+  or asleep during the check can no longer store its result.
+- **Turning a category off still counts only for new events.** Messages of that category that
+  are already waiting are sent, as before.
+- **The Discord page says whether the service is running**, who started it, when it was
+  last seen, and why it is not running.
+- Message wording, channels, commands and trading did not change, and the database needs
+  no change. Discord delivery was tried once on Windows with a real server. The critical
+  alert email has not been tried with a real mail account. Details:
+  [Discord guide](nifty-algo/DISCORD_INTEGRATION.md).
+
 ### NIFTY algo: Discord messages you can read
 
 - **Discord messages now say what happened, in plain words.** Each one has a short title

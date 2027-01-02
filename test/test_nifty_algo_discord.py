@@ -146,6 +146,7 @@ def test_429_cooldown_survives_restart_and_does_not_block_fallback(store):
     email = Mock(return_value={"outcome": "DELIVERED", "code": "SMTP_ACCEPTED"})
     worker = NotificationWorker(store, USER, transport=transport, email=email, clock=lambda: NOW)
     assert worker.tick()["status"] == "RETRY"
+    worker.close()
     restarted = NotificationWorker(
         NiftyStore(store.engine),
         USER,
@@ -386,12 +387,15 @@ def test_fallback_releases_scoped_sessions_before_smtp_and_on_lookup_failure(
     def send(*args, **kwargs):
         assert events == ["CLEANUP"]
         events.append("SMTP")
-        return True
+        return {"success": True, "message": "Email sent successfully"}
 
     monkeypatch.setattr(reports, "_default_send", send)
-    result = NotificationWorker(store, USER)._email({"envelope": {"code": "STALE_DATA"}})
-    assert events[0] == "CLEANUP"
-    assert result["outcome"] == ("AMBIGUOUS" if failure else "DELIVERED")
+    result = NotificationWorker(store, USER)._email(
+        {"envelope": {"code": "STALE_DATA"}, "attempts": 1}
+    )
+    # Nothing was sent when the settings could not be read, so that is tried again.
+    assert events == (["CLEANUP"] if failure else ["CLEANUP", "SMTP"])
+    assert result["outcome"] == ("RETRY" if failure else "DELIVERED")
 
 
 def test_all_read_only_commands_issue_no_writes(store):

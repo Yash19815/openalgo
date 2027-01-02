@@ -2,8 +2,8 @@
 
 This is a dedicated bot using Discord API v10 and signed HTTP interactions,
 not per-channel webhooks. It uses the existing HTTPX client, cryptography,
-NIFTY outbox and SMTP integration. No new package or Discord environment
-variable is required. Credentials use the existing auth Fernet encryption.
+NIFTY outbox and SMTP integration. No new package or environment variable is
+required. Credentials use the existing auth Fernet encryption.
 
 ## Setup
 
@@ -19,8 +19,9 @@ variable is required. Credentials use the existing auth Fernet encryption.
    not channel names; configure all ten mappings, authorized user/role IDs and
    optional critical-alert role. Make that role mentionable in the critical
    destination. Arbitrary users, roles, everyone and here are not allowed mentions.
-5. Save settings, then verify bot membership and effective channel permissions.
-   Renames do not affect ID routing. Invalid destinations produce explicit errors.
+5. Turn on "Send notifications to Discord" and save. OpenAlgo then checks the bot's
+   membership and channel permissions by itself, and the page shows the result or a
+   list of what to fix. Renames do not affect ID routing.
 6. Configure the application's HTTPS interactions URL as
    `/api/nifty-algo/discord/interactions/APPLICATION_ID` on your OpenAlgo origin.
    Only this route is CSRF exempt; every request, including PING, needs a valid
@@ -28,9 +29,7 @@ variable is required. Credentials use the existing auth Fernet encryption.
 7. Register read-only commands from the authenticated dashboard. Discord server
    integration permissions must also allow the intended users/roles to invoke
    commands; server-side OpenAlgo authorization is still required.
-8. Start a separate supervised dispatcher under the same protected deployment
-   environment: `uv run --no-sync python -m services.nifty_algo.notification_worker --user YOUR_USERNAME`.
-   `--once` runs one bounded cycle. Do not run the bot in a protection job.
+8. Nothing has to be started by hand. See "The message service" below.
 9. Queue a dashboard test message. Inspect durable attempt status; enqueue
    acceptance alone is not delivery. Test critical Discord failure and Gmail
    fallback in a controlled environment before operational acceptance.
@@ -38,8 +37,122 @@ variable is required. Credentials use the existing auth Fernet encryption.
 The worker reads the existing DATABASE_URL and auth-encryption environment.
 Preserve API_KEY_PEPPER and FERNET_SALT with backups. Rotation uses a replacement
 token submitted through the authenticated application. Tokens never return to
-the browser, events, reports or provider-error payloads. Every settings change
-invalidates prior verification and requires a new permission check.
+the browser, events, reports or provider-error payloads.
+
+## The message service
+
+Messages are sent by a process of their own, `services/nifty_algo/notification_worker.py`.
+OpenAlgo starts it while Discord is turned on and stops it when you turn Discord off or
+stop OpenAlgo. Critical alert emails that are still waiting are finished first, as
+described under "When Discord is turned off". This works with `uv run app.py` on Windows and with gunicorn and Docker on
+Linux. It never delays startup or trading.
+
+- **If it stops unexpectedly**, OpenAlgo starts it again after 2 seconds, then 10, 30 and
+  120 seconds, then every 5 minutes. `log/errors.jsonl` records the exit code.
+- **If OpenAlgo is killed**, the service notices and ends by itself.
+- **The Discord page shows** whether it is running, who started it, when it was last seen,
+  and the reason when it is not running.
+- **Its errors** go to `log/errors.jsonl`. It does not write to the daily log file that
+  `LOG_TO_FILE` turns on.
+
+**To start it yourself**, set `NIFTY_DISCORD_WORKER_AUTOSTART = 'FALSE'` in `.env`, restart
+OpenAlgo and run:
+
+```bash
+uv run --no-sync python -m services.nifty_algo.notification_worker --user YOUR_USERNAME
+```
+
+`--once` runs one cycle. OpenAlgo never stops a service it did not start: one that you
+started by hand keeps running when Discord is turned off. It then sends waiting critical
+alert emails and nothing to Discord until it is turned on again. While it runs, OpenAlgo starts no second one.
+
+**Only one service sends at a time.** The active one holds a lease in its heartbeat row,
+renews it every cycle and loses it 30 seconds after it stops renewing. Any other one waits.
+The lease is checked again inside the transaction that claims a message. The lease does not
+prove that a message was not sent: the claim does, as described under "Delivery and
+escalation". A message whose outcome is unknown after a takeover is held and never sent
+again by itself.
+
+## When Discord is turned off
+
+- **Nothing new goes to Discord.** Queued messages stay where they are, the permissions are
+  not checked, and a report someone asked for in Discord is not answered. Such a request
+  ends after 14 minutes, or is answered if you turn Discord on again before that.
+- **Critical alert emails that are already waiting are still sent.** They depend neither on
+  Discord being on or verified, nor on the saved Discord settings being valid. OpenAlgo
+  keeps the service running through every scheduled retry, also after a restart, and stops
+  it once no such email is left. The page then says "Running for emails only".
+- **An email stops waiting** when the mail server took it, when it failed five times, or
+  when its result is unknown, as described under "When a critical alert email fails".
+- **A critical message that was being sent to Discord when its worker died** keeps the
+  service running too. Its claim ends after 60 seconds and becomes one email, as before.
+- **No other email is added.** A critical alert that never reached a Discord attempt is not
+  emailed, and waits until Discord is on again.
+- With automatic start turned off, or a service started by hand, nothing above is started or
+  stopped by OpenAlgo.
+
+## When a critical alert email fails
+
+- **It counts as sent only when the mail server said it accepted it.** That does not show
+  that it arrived or that anyone read it, and it acknowledges no incident.
+- **It is tried again when it was definitely not sent**: the mail server could not be
+  reached, or it refused the sign-in, the sender, the recipient or the message. There are
+  five attempts, with pauses of 1, 2, 4 and 8 minutes, the same as for report emails. A
+  restart or a takeover keeps the count and the pause. Missing mail settings or a missing
+  account email address are tried every minute, also five times.
+- **It is held when nobody can know whether it was sent**: the connection broke after the
+  message went out, or the result made no sense. It is never sent again by itself. Check
+  your inbox, and the incident on the page.
+- **The page says why.** "Recent notification attempts" shows each attempt with what to do,
+  such as checking the SMTP password in Profile. "Failed and unconfirmed messages" lists an
+  email that was given up or is held.
+- **An email that was given up is not sent again**, also not after you correct the mail
+  settings, and the page has no button for it. Corrected settings count from the next
+  attempt on, without a restart. Look at the incident on the page instead.
+- The stored result and the log hold only a fixed reason. They never hold the address, the
+  password or the words of the mail server.
+
+## When settings change while messages are being sent
+
+- **A message is claimed only with the current settings.** The worker names the settings
+  revision it read. The transaction that claims a message compares it with the saved one
+  and reads there whether Discord is on and verified. If the settings changed or are gone,
+  nothing is claimed and the message stays as it was. The worker reads the new settings on
+  its next cycle, about a second later. Private report requests are claimed the same way,
+  so the new settings decide who may receive a report.
+- **Critical alerts** are sent once the new settings are verified. A Gmail fallback that is
+  already queued does not wait for that and goes out on the next cycle.
+- **A category you turn off** is no longer queued for new events. Messages of that category
+  that are already queued are still sent, once the new settings are verified. Critical
+  alerts cannot be turned off.
+- **Limit: a message that was already claimed cannot be recalled.** It is sent with the
+  settings it was claimed with, even if you save new ones a moment later. Its result is
+  recorded as usual. If the result is uncertain, it is held and not tried again with the new
+  settings. Only a message that Discord definitely refused for now is tried again, with the
+  settings current at that time.
+
+## When the bot permissions are checked
+
+- **After every save with Discord turned on.** Saving makes no Discord request. The message
+  service checks the saved settings on its next cycle, and no message is sent until they are
+  verified.
+- **A critical alert raised while the permissions are not verified waits too, and is not
+  emailed.** The Gmail fallback starts only after a Discord attempt failed or its result is
+  unknown. Fix a problem shown on the page soon.
+- **Again by itself when Discord could not be reached**, after 30 seconds, then 1, 2 and 5
+  minutes, then every 15 minutes.
+- **Not again when Discord answered with a problem.** The page says what to do. Fix it, then
+  press "Verify bot permissions".
+- **Not after a restart or an update.** The result belongs to the saved settings. A result
+  for older settings never counts for newer ones.
+- **Only the active service stores what its own check found.** The lease, its expiry and the
+  settings revision are checked inside the transaction that stores the result. A service
+  that was replaced or stopped, or whose lease ran out during the check, stores nothing: not
+  a success, a problem or a failed attempt. The active one checks again. "Verify bot
+  permissions" needs no lease, and an automatic check never replaces its result.
+
+Without a running message service nothing is checked automatically. The page says so, and
+"Verify bot permissions" works without it.
 
 ## What a message looks like
 
@@ -199,7 +312,10 @@ and bounds network calls. HTTP clients are shared rather than created per send.
 
 ## External acceptance
 
-No external message or real Discord/Gmail integration test has been performed.
+The developer tests reach neither Discord nor Gmail. The critical alert email is tested
+against a scripted mail server on the same computer. The owner reported one local run on
+Windows with a real Discord server: start, permission check, message delivery, turning
+Discord off and on, restart and Ctrl+C. The critical alert email has not been tried there.
 The HTTP command response deadline, real permissions, provider delivery, fallback,
 deployment supervision and operator receipt still need genuine validation.
 Mocked acknowledgements cannot establish exactly-once remote delivery. This is

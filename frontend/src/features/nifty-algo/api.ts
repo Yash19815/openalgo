@@ -61,7 +61,9 @@ export interface DiscordCenter {
     configuration: DiscordConfiguration
     token_configured: boolean
     verified: boolean
-    verification: { errors: string[] } | null
+    /** The permission check of the saved revision; null while Discord is off and never checked. */
+    check?: 'VERIFIED' | 'PROBLEMS' | 'WAITING' | 'UNREACHABLE' | null
+    verification: { errors?: string[] } | null
     updated_at: string
     rate_limit_until: string | null
   } | null
@@ -71,6 +73,8 @@ export interface DiscordCenter {
       operational: boolean
       heartbeat_at: string | null
       expires_at?: string
+      started_by?: 'OPENALGO' | 'SEPARATELY'
+      reason?: string | null
     }
     counts: Record<string, number>
     private_report_counts?: Record<string, number>

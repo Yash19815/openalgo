@@ -249,8 +249,23 @@ const LABELS: Record<string, string> = {
   SMTP_NOT_CONFIGURED: 'Email is not set up',
   RECIPIENT_UNAVAILABLE: 'No email address on your account',
   SMTP_SEND_FAILED: 'The mail server did not accept the message',
-  SMTP_ACCEPTED: 'Accepted by the mail server',
-  SMTP_UNKNOWN: 'Mail server did not confirm delivery',
+  SMTP_ACCEPTED: 'Accepted by the mail server. This does not confirm that you received it.',
+  SMTP_UNKNOWN:
+    'The mail server did not confirm the email. Check your inbox. It is not sent again by itself.',
+  SMTP_SIGN_IN_REFUSED:
+    'The mail server refused the sign-in. Check the SMTP username and password in Profile. Gmail needs an app password.',
+  SMTP_SENDER_REFUSED:
+    'The mail server refused the sender address. Check From Email under SMTP in Profile.',
+  SMTP_RECIPIENT_REFUSED:
+    'The mail server refused to send to the email address of your account. Send a test email under SMTP in Profile to see why.',
+  SMTP_MESSAGE_REFUSED:
+    'The mail server refused the message. Send a test email under SMTP in Profile to see why.',
+  SMTP_UNREACHABLE:
+    'The mail server could not be reached. Check the SMTP server and port in Profile.',
+  SMTP_CERTIFICATE_UNVERIFIED:
+    'The security certificate of the mail server could not be verified. In Profile, enter the SMTP server by its name, not its IP address.',
+  SMTP_SETTINGS_UNREADABLE: 'OpenAlgo could not read its email settings at that moment',
+  email_fallback: 'Critical alert email',
   DELIVERY_OUTCOME_UNKNOWN: 'Delivery could not be confirmed',
   SMTPAuthenticationError: 'The mail server refused the sign-in',
   DELIVERED: 'Delivered',

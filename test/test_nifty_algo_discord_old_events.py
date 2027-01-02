@@ -388,6 +388,7 @@ def test_a_daily_report_is_sent_with_its_file(store, tmp_path, monkeypatch, old_
     transport = Mock()
     transport.send.return_value = {"outcome": "DELIVERED", "code": "OK"}
     worker = NotificationWorker(store, USER, transport=transport, clock=lambda: NOW)
+    store.heartbeat_notification_worker(USER, worker.owner, NOW)
     while worker._dispatch()["status"] == "DELIVERED":
         pass
     (sent,) = [

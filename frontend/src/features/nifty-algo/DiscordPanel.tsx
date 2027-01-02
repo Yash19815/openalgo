@@ -60,10 +60,74 @@ const CATEGORIES = [
   ['RESEARCH', 'Research'],
 ] as const
 
+/** What is wrong and what to do about it. */
+const PROBLEMS: Record<string, string> = {
+  TOKEN_REFUSED:
+    'Discord refused the bot token. Copy the token again from the Discord developer page and save it here.',
+  TOKEN_UNREADABLE:
+    'OpenAlgo cannot read the saved bot token any more. Enter the bot token again and save.',
+  BOT_NOT_IN_SERVER:
+    'The bot is not in this Discord server. Check the server ID, and invite the bot to the server.',
+  INVALID_CHANNEL:
+    'This is not a text channel of your Discord server. Check the channel ID and save it again.',
+  MISSING_PERMISSIONS:
+    'The bot may not post here. In Discord, allow the bot to view the channel, send messages, embed links and attach files, then verify again.',
+  CRITICAL_ROLE_UNMENTIONABLE:
+    'The bot may not mention the critical alert role. Allow anyone to mention that role in Discord, or choose another role, then verify again.',
+}
+
+/** Why the sending service sends nothing to Discord: a short status and what to do. */
+const NOT_SENDING: Record<string, [string, string]> = {
+  NOT_CONFIGURED: ['Not running', 'Discord is not set up yet. Save your Discord settings first.'],
+  DISCORD_OFF: [
+    'Not running',
+    'Discord is turned off in the settings, so no messages are sent. Turn it on to start the sending service.',
+  ],
+  EMAILS_ONLY: [
+    'Running for emails only',
+    'Discord is turned off, so no Discord message is sent. The sending service only finishes the critical alert emails that are still waiting.',
+  ],
+  AUTOMATIC_START_OFF: [
+    'Not running',
+    'Automatic start is turned off in the .env file, so the sending service must be started separately. Messages wait until it runs.',
+  ],
+  STARTING: ['Starting', 'The sending service is starting. This takes a few seconds.'],
+  RESTARTING: [
+    'Not running',
+    'The sending service stopped unexpectedly. OpenAlgo starts it again by itself within a few minutes. Messages wait until then.',
+  ],
+  NOT_RESPONDING: [
+    'Not responding',
+    'The sending service has not reported for a while. Messages wait. Restart OpenAlgo if this does not clear within a few minutes.',
+  ],
+  COULD_NOT_START: [
+    'Not running',
+    'OpenAlgo could not start the sending service. Restart OpenAlgo to try again. Messages wait until it runs.',
+  ],
+  LAST_CYCLE_FAILED: [
+    'Running with errors',
+    'The sending service had a problem in its last round and tries again by itself.',
+  ],
+}
+
+/** A check that got no result for this long is not shown as running any more. */
+const CHECK_LIMIT_MS = 120_000
+
+/** Whether the sending service is about to check the saved settings, by the server's own clock. */
+function isChecking(data: DiscordCenter | undefined) {
+  const { settings, health } = data ?? {}
+  const worker = health?.worker
+  if (settings?.check !== 'WAITING' || !worker) return false
+  if (worker.reason === 'STARTING') return true
+  const waited = Date.parse(worker.heartbeat_at ?? '') - Date.parse(settings.updated_at)
+  return worker.operational && waited < CHECK_LIMIT_MS
+}
+
 /** A setup check names the channel ahead of what is wrong with it. */
 function setupProblem(error: string) {
   const [channel, code] = error.split(':')
-  return code ? `${destinationLabel(channel)}: ${codeLabel(code)}` : codeLabel(error)
+  const say = (value: string) => PROBLEMS[value] ?? codeLabel(value)
+  return code ? `${destinationLabel(channel)}: ${say(code)}` : say(error)
 }
 
 const destinationLabel = (name: string) =>
@@ -92,7 +156,7 @@ export function DiscordPanel() {
     queryKey: [...niftyKeys.all, 'discord'],
     queryFn: () => readNifty<DiscordCenter>('discord'),
     retry: false,
-    refetchInterval: 30_000,
+    refetchInterval: (current) => (isChecking(current.state.data) ? 3_000 : 30_000),
   })
   const settings = !query.isError ? query.data?.settings : undefined
   const save = useMutation({
@@ -155,6 +219,19 @@ export function DiscordPanel() {
   const counts = Object.entries(query.data?.health?.counts ?? {})
   const reportCounts = Object.entries(query.data?.health?.private_report_counts ?? {})
   const worker = query.data?.health?.worker
+  const [workerStatus, workerAdvice] =
+    worker?.operational && worker.reason !== 'EMAILS_ONLY'
+      ? [
+          worker.started_by === 'OPENALGO'
+            ? 'Running, started by OpenAlgo'
+            : 'Running, started separately',
+          null,
+        ]
+      : (NOT_SENDING[worker?.reason ?? ''] ?? [
+          worker ? codeLabel(worker.status) : 'Not started',
+          null,
+        ])
+  const checking = isChecking(query.data)
   const incidents = (query.data?.incidents ?? []).filter(
     (row) => row.severity === 'CRITICAL' && row.status !== 'RESOLVED'
   )
@@ -204,14 +281,15 @@ export function DiscordPanel() {
               ['Discord server ID', settings?.configuration.guild_id || 'Not set'],
               [
                 'Bot permissions',
-                settings?.verified ? 'Verified at the last check' : 'Not verified',
+                checking
+                  ? 'Checking permissions'
+                  : settings?.verified
+                    ? 'Verified'
+                    : settings?.check === 'PROBLEMS'
+                      ? 'Problems found'
+                      : 'Not verified',
               ],
-              [
-                'Sending service',
-                worker
-                  ? `${codeLabel(worker.status)}${worker.operational || worker.status !== 'RUNNING' ? '' : ', not responding'}`
-                  : 'Not started',
-              ],
+              ['Sending service', workerStatus],
               [
                 'Sending service last seen (IST)',
                 <When key="seen" at={worker?.heartbeat_at} missing="Never" />,
@@ -226,6 +304,22 @@ export function DiscordPanel() {
               ],
             ]}
           />
+          {workerAdvice && <Note>{workerAdvice}</Note>}
+          {settings?.check === 'UNREACHABLE' && (
+            <Note>
+              Discord could not be reached, so the permissions are not verified and no message is
+              sent.{' '}
+              {worker?.operational
+                ? 'OpenAlgo tries again by itself.'
+                : 'Press Verify bot permissions to try again.'}
+            </Note>
+          )}
+          {settings?.check === 'WAITING' && !checking && (
+            <Note>
+              The permissions are not checked yet, so no message is sent. Press Verify bot
+              permissions to check them now.
+            </Note>
+          )}
           {settings?.verification?.errors && settings.verification.errors.length > 0 && (
             <Failure>
               <ul className="list-disc space-y-1 pl-5" aria-label="Discord setup problems">
@@ -394,7 +488,10 @@ export function DiscordPanel() {
                   ))}
                 </div>
               </Subsection>
-              <Note>After you save, verify the bot permissions again.</Note>
+              <Note>
+                After you save with Discord turned on, OpenAlgo checks the bot permissions by
+                itself. No message is sent until they are verified.
+              </Note>
               {stale && <Failure>Settings changed elsewhere. Refresh before you save.</Failure>}
               <Actions>
                 <Button type="submit" disabled={busy || uncertain || stale || !available}>
@@ -445,7 +542,7 @@ export function DiscordPanel() {
 
           <Subsection
             title="Failed and unconfirmed messages"
-            note="Only a message that definitely failed can be sent again. An unconfirmed one is held so it is never sent twice."
+            note="Only a Discord message that definitely failed can be sent again. An unconfirmed one is held so it is never sent twice."
             actions={
               <Actions>
                 <Button
@@ -498,7 +595,7 @@ export function DiscordPanel() {
                     header: 'Send again',
                     hideHeader: true,
                     cell: (row) =>
-                      row.status === 'DEAD' ? (
+                      row.status === 'DEAD' && row.destination !== 'email_fallback' ? (
                         <Button
                           variant="outline"
                           size="sm"
